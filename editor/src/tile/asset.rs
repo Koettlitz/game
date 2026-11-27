@@ -7,7 +7,7 @@ use engine::{
     },
     overworld::{
         TILE_LAYER,
-        tile::{GridCursor, Neighbor, Passability, TILE_SIZE},
+        tile::{GridCursor, GridLookup, Neighbor, Passability, TILE_SIZE},
     },
 };
 use glaze::asset_set;
@@ -244,12 +244,20 @@ pub struct AdjacentRequirements {
 }
 
 impl AdjacentRequirements {
-    pub fn matches(&self, cursor: &GridCursor<Option<crate::tile::Tile>>) -> bool {
-        let center = cursor.get().as_ref().unwrap();
-        self.all()
-            .iter()
-            .zip(cursor.around_exclusive().iter())
-            .all(|(req, neighbor)| req.matches(center, neighbor.unwrap_or(&None).as_ref()))
+    pub fn matches<'a, L, E>(&self, cursor: &GridCursor<L>) -> Result<bool>
+    where
+        L: GridLookup<Item = Option<Result<&'a crate::tile::Tile, E>>>,
+        BevyError: From<E>,
+    {
+        let center = cursor.get().unwrap()?;
+
+        for (req, neighbor) in self.all().iter().zip(cursor.around_exclusive().into_iter()) {
+            if !req.matches(center, neighbor.unwrap_or(None))? {
+                return Ok(false);
+            }
+        }
+
+        Ok(true)
     }
 
     pub fn all(&self) -> [&AdjacentRequirement; 8] {
@@ -337,25 +345,46 @@ pub enum AdjacentRequirement {
 }
 
 impl AdjacentRequirement {
-    fn matches(&self, identity: &crate::tile::Tile, other: Option<&crate::tile::Tile>) -> bool {
+    fn matches<E>(
+        &self,
+        identity: &crate::tile::Tile,
+        other: Option<Result<&crate::tile::Tile, E>>,
+    ) -> Result<bool>
+    where
+        BevyError: From<E>,
+    {
         match self {
-            Self::Any => true,
-            Self::Same => other
-                .map(|n| n.kind.id() == identity.kind.id())
-                .unwrap_or(false),
-            Self::Other => other
-                .map(|n| n.kind.id() != identity.kind.id())
-                .unwrap_or(false),
-            Self::SameGroup => other.map(|o| o.group == identity.group).unwrap_or(false),
-            Self::OtherGroup => other.map(|o| o.group != identity.group).unwrap_or(false),
-            Self::Either(e) => other
-                // Any of the given `e` matches the id or the group
-                .map(|o| {
+            Self::Any => Ok(true),
+            Self::Same => match other {
+                Some(Ok(other)) => Ok(other.kind.id() == identity.kind.id()),
+                Some(Err(e)) => Err(e.into()),
+                None => Ok(false),
+            },
+            Self::Other => match other {
+                Some(Ok(other)) => Ok(other.kind.id() != identity.kind.id()),
+                Some(Err(e)) => Err(e.into()),
+                None => Ok(false),
+            },
+            Self::SameGroup => match other {
+                Some(Ok(other)) => Ok(other.group == identity.group),
+                Some(Err(e)) => Err(e.into()),
+                None => Ok(false),
+            },
+            Self::OtherGroup => match other {
+                Some(Ok(other)) => Ok(other.group != identity.group),
+                Some(Err(e)) => Err(e.into()),
+                None => Ok(false),
+            },
+            Self::Either(e) => match other {
+                Some(Ok(other)) => Ok({
                     e.iter().any(|e| {
-                        e == o.kind.id() || o.group.as_ref().map(|o| o == e).unwrap_or(false)
+                        e == other.kind.id()
+                            || other.group.as_ref().map(|o| o == e).unwrap_or(false)
                     })
-                })
-                .unwrap_or(false),
+                }),
+                Some(Err(e)) => Err(e.into()),
+                None => Ok(false),
+            },
         }
     }
 

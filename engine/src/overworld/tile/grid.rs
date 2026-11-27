@@ -9,6 +9,7 @@ use bevy_elf::FromDef;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::overworld::tile::TILE_SIZE;
 use crate::overworld::tile::TILE_SIZE_VEC2;
 
 #[derive(SystemParam)]
@@ -97,6 +98,22 @@ impl GridSize {
 
     pub fn tile_count(&self) -> u32 {
         self.width() * self.height()
+    }
+
+    pub fn min(&self) -> Vec2 {
+        let mut min = self.grid_to_world(Vec2::ZERO);
+        let half_tile_size = TILE_SIZE as f32 / 2.0;
+        min.x -= half_tile_size;
+        min.y += half_tile_size;
+        min
+    }
+
+    pub fn max(&self) -> Vec2 {
+        let mut max = self.grid_to_world(self.0.as_vec2());
+        let half_tile_size = TILE_SIZE as f32 / 2.0;
+        max.x -= half_tile_size;
+        max.y += half_tile_size;
+        max
     }
 
     pub fn world_to_grid<'a>(
@@ -309,10 +326,10 @@ impl<T> Grid<T> {
         Ok(Self(tiles))
     }
 
-    pub fn cursor_at<'a>(&'a mut self, position: GridPosition<'a>) -> GridCursor<'a, T> {
+    pub fn cursor_at<'a>(&'a self, position: GridPosition<'a>) -> GridCursor<'a, &'a Self> {
         GridCursor {
             position,
-            grid: self,
+            source: self,
         }
     }
 }
@@ -339,11 +356,11 @@ impl<T: Default> Grid<T> {
         min = min.floor(); // e.g. -0.23 -> -1.0
         let excess = (max - size.as_vec2()).ceil();
 
-        let extensions = UVec2 {
-            x: min.x.abs().max(excess.x) as u32,
-            y: min.y.abs().max(excess.y) as u32,
+        let extensions = IVec2 {
+            x: min.x.abs().max(excess.x) as i32,
+            y: min.y.abs().max(excess.y) as i32,
         };
-        extend_grid(self, size, extensions)
+        resize_grid(self, size, extensions).is_some()
     }
 }
 
@@ -375,12 +392,30 @@ impl<T> ops::IndexMut<GridPosition<'_>> for Grid<T> {
     }
 }
 
-pub struct GridCursor<'a, T> {
-    position: GridPosition<'a>,
-    grid: &'a Grid<T>,
+impl<'a, T> GridLookup for &'a Grid<T> {
+    type Item = &'a T;
+
+    fn lookup(&self, position: GridPosition) -> Self::Item {
+        &self[position]
+    }
 }
 
-impl<'a, T: Debug> Debug for GridCursor<'a, T> {
+pub trait GridLookup {
+    type Item;
+
+    fn lookup(&self, position: GridPosition) -> Self::Item;
+}
+
+pub struct GridCursor<'a, L> {
+    position: GridPosition<'a>,
+    source: L,
+}
+
+impl<'a, T, L> Debug for GridCursor<'a, L>
+where
+    T: Debug,
+    L: GridLookup<Item = T>,
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -398,8 +433,21 @@ impl<'a, T: Debug> Debug for GridCursor<'a, T> {
     }
 }
 
-impl<'a, T> GridCursor<'a, T> {
-    pub fn around_exclusive(&self) -> [Option<&T>; 8] {
+impl<'a, L: GridLookup> GridCursor<'a, L> {
+    pub fn map<F, U>(self, map: F) -> GridCursor<'a, Mapped<L, F>>
+    where
+        F: Fn(L::Item) -> U,
+    {
+        GridCursor {
+            position: self.position,
+            source: Mapped {
+                inner: self.source,
+                map,
+            },
+        }
+    }
+
+    pub fn around_exclusive(&self) -> [Option<L::Item>; 8] {
         [
             self.top_left(),
             self.top(),
@@ -412,7 +460,7 @@ impl<'a, T> GridCursor<'a, T> {
         ]
     }
 
-    pub fn around_inclusive(&self) -> [Option<&T>; 9] {
+    pub fn around_inclusive(&self) -> [Option<L::Item>; 9] {
         [
             self.top_left(),
             self.top(),
@@ -426,44 +474,60 @@ impl<'a, T> GridCursor<'a, T> {
         ]
     }
 
-    pub fn neighbor(&self, neighbor: &Neighbor) -> Option<&T> {
-        self.position.neighbor(neighbor).map(|n| &self.grid[n])
+    pub fn neighbor(&self, neighbor: &Neighbor) -> Option<L::Item> {
+        self.position
+            .neighbor(neighbor)
+            .map(|n| self.source.lookup(n))
     }
 
-    pub fn top_left(&self) -> Option<&T> {
-        self.position.top_left().map(|p| &self.grid[p])
+    pub fn top_left(&self) -> Option<L::Item> {
+        self.position.top_left().map(|p| self.source.lookup(p))
     }
 
-    pub fn top(&self) -> Option<&T> {
-        self.position.top().map(|p| &self.grid[p])
+    pub fn top(&self) -> Option<L::Item> {
+        self.position.top().map(|p| self.source.lookup(p))
     }
 
-    pub fn top_right(&self) -> Option<&T> {
-        self.position.top_right().map(|p| &self.grid[p])
+    pub fn top_right(&self) -> Option<L::Item> {
+        self.position.top_right().map(|p| self.source.lookup(p))
     }
 
-    pub fn left(&self) -> Option<&T> {
-        self.position.left().map(|p| &self.grid[p])
+    pub fn left(&self) -> Option<L::Item> {
+        self.position.left().map(|p| self.source.lookup(p))
     }
 
-    pub fn get(&self) -> &T {
-        &self.grid[self.position]
+    pub fn get(&self) -> L::Item {
+        self.source.lookup(self.position)
     }
 
-    pub fn right(&self) -> Option<&T> {
-        self.position.right().map(|p| &self.grid[p])
+    pub fn right(&self) -> Option<L::Item> {
+        self.position.right().map(|p| self.source.lookup(p))
     }
 
-    pub fn bottom_left(&self) -> Option<&T> {
-        self.position.bottom_left().map(|p| &self.grid[p])
+    pub fn bottom_left(&self) -> Option<L::Item> {
+        self.position.bottom_left().map(|p| self.source.lookup(p))
     }
 
-    pub fn bottom(&self) -> Option<&T> {
-        self.position.bottom().map(|p| &self.grid[p])
+    pub fn bottom(&self) -> Option<L::Item> {
+        self.position.bottom().map(|p| self.source.lookup(p))
     }
 
-    pub fn bottom_right(&self) -> Option<&T> {
-        self.position.bottom_right().map(|p| &self.grid[p])
+    pub fn bottom_right(&self) -> Option<L::Item> {
+        self.position.bottom_right().map(|p| self.source.lookup(p))
+    }
+}
+
+/// Wraps another lookup and post-processes its result.
+pub struct Mapped<L, F> {
+    inner: L,
+    map: F,
+}
+
+impl<L: GridLookup, U, F: Fn(L::Item) -> U> GridLookup for Mapped<L, F> {
+    type Item = U;
+
+    fn lookup(&self, position: GridPosition) -> U {
+        (self.map)(self.inner.lookup(position))
     }
 }
 
@@ -637,66 +701,45 @@ impl Neighbor {
     }
 }
 
-pub fn extend_grid<T: Default>(grid: &mut Grid<T>, size: &mut GridSize, extensions: UVec2) -> bool {
-    if extensions == UVec2::splat(0) {
-        return false;
+/// Moves *both* opposite edges of each axis by `delta` tiles (positive = grow, negative = shrink).
+/// The grid stays centred on the origin and keeps an even size.
+///
+/// Returns `None` if nothing changed, otherwise the tiles that fell outside the new bounds,
+/// paired with their position in the *old* grid (top-left origin).
+pub fn resize_grid<T: Default>(
+    grid: &mut Grid<T>,
+    size: &mut GridSize,
+    delta: IVec2,
+) -> Option<Vec<(UVec2, T)>> {
+    if delta == IVec2::ZERO {
+        return None;
     }
-    let new_size = GridSize(size.0 + extensions * 2);
+    let new_size_signed = size.0.as_ivec2() + delta * 2;
+    if new_size_signed.cmplt(IVec2::splat(2)).any() {
+        return None; // would leave less than a 2x2 grid
+    }
+    let new_size = GridSize(new_size_signed.as_uvec2());
     let mut new_grid = Grid(
         iter::repeat_with(T::default)
             .take(new_size.tile_count() as usize)
             .collect(),
     );
+    let mut removed = Vec::new();
+
     for (pos, elem) in size.iter_all().zip(grid.0.drain(..)) {
-        let new_pos = GridPosition {
-            pos: UVec2::new(pos.x + extensions.x, pos.y + extensions.y),
+        let new_pos = IVec2::new(pos.x as i32, pos.y as i32) + delta;
+        if new_pos.cmplt(IVec2::ZERO).any() || new_pos.cmpge(new_size_signed).any() {
+            removed.push((UVec2::new(pos.x, pos.y), elem));
+            continue;
+        }
+        new_grid[GridPosition {
+            pos: new_pos.as_uvec2(),
             grid_size: &new_size,
-        };
-        new_grid[new_pos] = elem;
+        }] = elem;
     }
     *grid = new_grid;
     *size = new_size;
-    true
-}
-
-#[derive(Debug)]
-pub struct _GridResize {
-    pub top: u32,
-    pub left: u32,
-    pub right: u32,
-    pub bottom: u32,
-}
-
-pub fn _shrink_grid<T>(grid: &mut Grid<Option<T>>, size: &mut GridSize, reduction: &_GridResize) {
-    let new_size = GridSize::new(
-        size.width() - reduction.left - reduction.right,
-        size.height() - reduction.top - reduction.bottom,
-    );
-    let mut new_buffer = Vec::with_capacity(new_size.tile_count() as usize);
-    for _ in 0..new_size.tile_count() {
-        new_buffer.push(None);
-    }
-    let mut new_grid = Grid(new_buffer);
-    for (old_pos, elem) in size.iter_all().zip(grid.0.drain(..)) {
-        if old_pos.x < reduction.left || old_pos.y < reduction.top {
-            continue;
-        }
-        let new_x = old_pos.x - reduction.left;
-        if new_x >= new_size.width() {
-            continue;
-        }
-        let new_y = old_pos.y - reduction.top;
-        if new_y >= new_size.height() {
-            continue;
-        }
-        let new_pos = GridPosition {
-            pos: UVec2::new(new_x, new_y),
-            grid_size: &new_size,
-        };
-        new_grid[new_pos] = elem;
-    }
-    *grid = new_grid;
-    *size = new_size;
+    Some(removed)
 }
 
 #[cfg(test)]

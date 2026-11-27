@@ -46,7 +46,7 @@ fn derive_image_data(
     Ok(())
 }
 
-#[derive(FromDef, Asset, TypePath)]
+#[derive(FromDef, Asset, TypePath, Debug)]
 #[elf(def_type(GameObjectKindDef))]
 #[asset_set(base_path = "objects")]
 pub struct GameObjectKindAsset {
@@ -245,7 +245,7 @@ impl GameObjectKindAsset {
     }
 }
 
-#[derive(FromDef)]
+#[derive(FromDef, Debug)]
 pub struct GameObjectSpritesheet {
     #[elf(implicit, with_resolver(SpritesheetKind::Object))]
     image: Handle<Image>,
@@ -275,7 +275,7 @@ impl GameObjectSpritesheet {
     }
 }
 
-#[derive(FromDef, Serialize, Deserialize, Clone)]
+#[derive(FromDef, Serialize, Deserialize, Clone, Debug)]
 pub enum ObjectSpriteKind {
     Single(usize),
     DepthSplit {
@@ -301,7 +301,7 @@ pub struct GameObjectKindDef {
     doors: Vec<DoorDef>,
 }
 
-#[derive(FromDef, Clone)]
+#[derive(FromDef, Clone, Debug)]
 pub struct Door {
     offset: IVec2,
     target_lozo: String,

@@ -21,7 +21,7 @@ pub struct CharacterAsset {
     pub dialog: Option<String>,
 }
 
-#[derive(FromDef, Clone)]
+#[derive(FromDef, Clone, Debug)]
 pub struct CharacterSpritesheet {
     #[elf(with_spec(base_path = "characters/images"))]
     pub image: AssetRef<Image>,
@@ -90,7 +90,7 @@ impl CharacterVisual {
     }
 }
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Deserialize, Serialize, Debug)]
 pub enum CharacterState {
     Standing(Orientation),
     Walking(Orientation),

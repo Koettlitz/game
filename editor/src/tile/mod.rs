@@ -48,6 +48,7 @@ struct TilesChanged {
     positions: Vec<UVec2>,
 }
 
+#[derive(Component)]
 pub struct Tile {
     pub kind: AssetRef<TileKindAsset>,
     pub sprite_stack: Vec<Entity>,
@@ -83,7 +84,8 @@ fn group_place_tile_events(
 
 fn place_tiles(
     mut event_reader: MessageReader<PlaceTiles>,
-    mut tile_grid: Query<(&mut Grid<Option<Tile>>, &mut GridSize)>,
+    mut tile_grid: Query<(&mut Grid<Option<Entity>>, &mut GridSize)>,
+    mut tiles: Query<&mut Tile>,
     tile_kinds: Res<Assets<TileKindAsset>>,
     edge_configs: Res<Assets<TileEdgeConfig>>,
     mut commands: Commands,
@@ -110,18 +112,22 @@ fn place_tiles(
             let tile_kind = tile_kinds.require_handle(tile_kind_ref.handle())?;
             let edge_config = edge_configs.require_handle(&tile_kind.edge_config)?;
 
-            if let Some(tile) = &mut grid[pos] {
+            if let Some(tile_entity) = &mut grid[pos] {
+                let mut tile = tiles.get_mut(*tile_entity)?;
                 if tile.kind.handle().id() != tile_kind_ref.handle().id() {
                     tile.kind = tile_kind_ref.clone();
                     tile.group = edge_config.group.clone();
                     changed.push(*pos);
                 }
             } else {
-                grid[pos] = Some(Tile {
-                    kind: tile_kind_ref.clone(),
-                    group: edge_config.group.clone(),
-                    sprite_stack: Vec::default(),
-                });
+                let tile_entity = commands
+                    .spawn(Tile {
+                        kind: tile_kind_ref.clone(),
+                        group: edge_config.group.clone(),
+                        sprite_stack: Vec::default(),
+                    })
+                    .id();
+                grid[pos] = Some(tile_entity);
                 changed.push(*pos);
             }
         }
@@ -139,7 +145,8 @@ fn place_tiles(
 
 fn remove_tile(
     mut message_reader: MessageReader<RemoveTile>,
-    mut tile_grid: Query<(&mut Grid<Option<Tile>>, &GridSize)>,
+    mut tile_grid: Query<(&mut Grid<Option<Entity>>, &GridSize)>,
+    tiles: Query<&Tile>,
     mut commands: Commands,
 ) -> Result {
     for msg in message_reader.read() {
@@ -148,13 +155,16 @@ fn remove_tile(
         let Some(pos) = grid_size.world_to_grid(msg.world_position) else {
             continue;
         };
-        let Some(tile) = &grid[pos] else {
+        let Some(tile_entity) = &grid[pos] else {
             continue;
         };
+
+        let tile = tiles.get(*tile_entity)?;
 
         for sprite in &tile.sprite_stack {
             commands.entity(*sprite).despawn();
         }
+        commands.entity(*tile_entity).despawn();
 
         grid[pos] = None;
     }
@@ -215,7 +225,8 @@ fn hot_reload_tile_kinds(
     edge_configs: Res<Assets<TileEdgeConfig>>,
     images: Res<Assets<Image>>,
     mut layouts: ResMut<Assets<TextureAtlasLayout>>,
-    mut ground_tile_grid: Query<(Entity, &mut Grid<Option<Tile>>, &GridSize)>,
+    mut ground_tile_grid: Query<(Entity, &mut Grid<Option<Entity>>, &GridSize)>,
+    mut tiles: Query<&mut Tile>,
     mut commands: Commands,
 ) -> Result {
     for msg in message_reader.read() {
@@ -233,9 +244,12 @@ fn hot_reload_tile_kinds(
             let mut changed = Vec::new();
 
             for pos in grid_size.iter_all() {
-                let Some(tile) = &mut grid[pos] else {
+                let Some(tile_entity) = &mut grid[pos] else {
                     continue;
                 };
+
+                let mut tile = tiles.get_mut(*tile_entity)?;
+
                 if tile.kind.handle().id() == *id {
                     tile.group = edge_config.group.clone();
                     changed.push(*pos);
@@ -255,7 +269,8 @@ fn hot_reload_tile_kinds(
 
 fn hot_reload_edge_configs(
     mut message_reader: MessageReader<AssetEvent<TileEdgeConfig>>,
-    mut ground_tile_grid: Query<(Entity, &mut Grid<Option<Tile>>, &GridSize)>,
+    mut ground_tile_grid: Query<(Entity, &mut Grid<Option<Entity>>, &GridSize)>,
+    mut tiles: Query<&mut Tile>,
     tile_kinds: Res<Assets<TileKindAsset>>,
     edge_configs: Res<Assets<TileEdgeConfig>>,
     mut commands: Commands,
@@ -271,9 +286,11 @@ fn hot_reload_edge_configs(
             let mut changed = Vec::new();
 
             for pos in grid_size.iter_all() {
-                let Some(tile) = &mut grid[pos] else {
+                let Some(tile_entity) = &mut grid[pos] else {
                     continue;
                 };
+
+                let mut tile = tiles.get_mut(*tile_entity)?;
 
                 let tile_kind = tile_kinds.require_handle(tile.kind.handle())?;
                 if &tile_kind.edge_config.id() == id {

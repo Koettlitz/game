@@ -15,6 +15,7 @@ pub struct CameraPlugin;
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(PixelPerfectRenderPlugin)
+            .add_systems(PreUpdate, detect_camera_movement)
             .add_systems(Update, (update_movement, apply_movement, scroll).chain());
     }
 }
@@ -66,6 +67,17 @@ impl CameraMovement {
     }
 }
 
+fn detect_camera_movement(
+    keys: Res<ButtonInput<KeyCode>>,
+    camera: Single<&mut CameraMovement, (With<Camera2d>, With<WorldCamera>)>,
+) {
+    let mut movement = camera.into_inner();
+    movement.up = keys.pressed(KeyCode::ArrowUp);
+    movement.left = keys.pressed(KeyCode::ArrowLeft);
+    movement.right = keys.pressed(KeyCode::ArrowRight);
+    movement.down = keys.pressed(KeyCode::ArrowDown);
+}
+
 fn update_movement(
     mut query: Query<&mut CameraMovement>,
     time: Res<Time>,
@@ -93,13 +105,16 @@ fn apply_movement(mut query: Query<(&mut Transform, &CameraMovement)>) {
 
 fn scroll(
     mut mouse_wheel_reader: MessageReader<MouseWheel>,
-    camera: Single<&mut Projection, (With<Camera2d>, With<FinalCamera>)>,
-) {
-    let Projection::Orthographic(ref mut projection) = *camera.into_inner() else {
+    mut camera: Query<&mut Projection, (With<Camera2d>, With<FinalCamera>)>,
+) -> Result {
+    let Projection::Orthographic(ref mut projection) = *camera.single_mut()? else {
         error!("scrolling not implemented for non orthographic projection");
-        return;
+        return Ok(());
     };
+
     for msg in mouse_wheel_reader.read() {
         projection.scale = (projection.scale - msg.y * ZOOM_SPEED).clamp(MIN_ZOOM, MAX_ZOOM);
     }
+
+    Ok(())
 }

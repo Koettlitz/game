@@ -58,14 +58,16 @@ fn on_ground_tile_changed(
 fn update_sprites(
     event: On<UpdateTileSprites>,
     mut commands: Commands,
-    mut tile_grid: Query<(&mut Grid<Option<Tile>>, &GridSize)>,
+    mut tile_grid: Query<(&Grid<Option<Entity>>, &GridSize)>,
+    mut tiles: Query<&mut Tile>,
     tile_kinds: Res<Assets<TileKindAsset>>,
     edge_configs: Res<Assets<TileEdgeConfig>>,
 ) -> Result {
-    let (mut tile_grid, grid_size) = tile_grid.get_mut(event.lozo_entity)?;
+    let (tile_grid, grid_size) = tile_grid.get_mut(event.lozo_entity)?;
     let position =
         GridPosition::new(event.pos, grid_size).ok_or_else(|| InvalidGridPosition(event.pos))?;
-    let (id, tile_kind_asset) = if let Some(tile) = &mut tile_grid[position] {
+    let (id, tile_kind_asset) = if let Some(tile_entity) = &tile_grid[position] {
+        let mut tile = tiles.get_mut(*tile_entity)?;
         for old_sprite in tile.sprite_stack.drain(..) {
             commands.entity(old_sprite).despawn();
         }
@@ -80,7 +82,7 @@ fn update_sprites(
     let layers = &edge_configs.require_handle(&tile_kind_asset.edge_config)?
         .edge_cases
         .iter()
-        .find(|(req, _)| req.matches(&tile_grid.cursor_at(position)))
+        .find(|(req, _)| req.matches(&tile_grid.cursor_at(position).map(|t| t.map(|e| tiles.get(e).into()))).unwrap())
         .expect("no adjacent requirement matched the current surroundings - this should never happen because there needs to be a default")
         .1;
     for (z, layer) in layers.iter() {
@@ -94,15 +96,13 @@ fn update_sprites(
             &tile_kinds,
             &edge_configs,
             grid_size,
-            &tile_grid,
+            tile_grid,
+            &tiles,
         )?;
 
-        if let Some(entity) = sprite_entity {
-            tile_grid[position]
-                .as_mut()
-                .unwrap()
-                .sprite_stack
-                .push(entity);
+        if let Some(sprite_entity) = sprite_entity {
+            let tile_entity = tile_grid[position].unwrap();
+            tiles.get_mut(tile_entity)?.sprite_stack.push(sprite_entity);
         }
     }
     Ok(())
@@ -128,7 +128,8 @@ fn spawn_tile_sprite(
     tile_kinds: &Assets<TileKindAsset>,
     edge_configs: &Assets<TileEdgeConfig>,
     grid_size: &GridSize,
-    tile_grid: &Grid<Option<Tile>>,
+    tile_grid: &Grid<Option<Entity>>,
+    tiles: &Query<&mut Tile>,
 ) -> Result<Option<Entity>> {
     let transform =
         Transform::from_translation(grid_size.grid_to_world(position.as_vec2()).extend(z));
@@ -168,6 +169,7 @@ fn spawn_tile_sprite(
             let Some(neighbor_tile) = &tile_grid[neighbor_position] else {
                 return Ok(None);
             };
+            let neighbor_tile = tiles.get(*neighbor_tile)?;
             let neighbor_tile_kind = tile_kinds.require_handle(neighbor_tile.kind.handle())?;
             let layer = edge_configs
                 .require_handle(&neighbor_tile_kind.edge_config)?
@@ -184,6 +186,7 @@ fn spawn_tile_sprite(
                 edge_configs,
                 grid_size,
                 tile_grid,
+                tiles,
             )
         }
     }

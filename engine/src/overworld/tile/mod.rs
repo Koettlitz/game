@@ -13,8 +13,8 @@ use crate::{
 };
 
 pub use grid::{
-    Grid, GridCommands, GridCursor, GridIndex, GridPosition, GridSize, IterAll, IterAround,
-    Neighbor, create_grid_bundle,
+    Grid, GridCommands, GridCursor, GridIndex, GridLookup, GridPosition, GridSize, IterAll,
+    IterAround, Neighbor, create_grid_bundle, resize_grid,
 };
 
 pub use asset::*;

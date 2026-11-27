@@ -42,7 +42,8 @@ pub struct TileGridExport {
 
 fn export_grid(
     event: On<LozoExportInitialized>,
-    tile_grid: Query<(&Grid<Option<Tile>>, &GridSize)>,
+    tile_grid: Query<(&Grid<Option<Entity>>, &GridSize)>,
+    tiles: Query<&Tile>,
     tile_kinds: Res<Assets<TileKindAsset>>,
     layouts: Res<Assets<TextureAtlasLayout>>,
     sprites_query: Query<(&TileSprite, &Sprite, Option<&AnimationId>, &Transform)>,
@@ -53,10 +54,11 @@ fn export_grid(
     let mut layout_map = HashMap::new();
 
     for pos in grid_size.iter_all() {
-        let Some(tile) = &tile_grid[pos] else {
+        let Some(tile_entity) = &tile_grid[pos] else {
             grid.push(None);
             continue;
         };
+        let tile = tiles.get(*tile_entity)?;
         let tile_kind_handle = tile.kind.handle();
         let tile_kind = tile_kinds.require_handle(tile_kind_handle)?;
         let mut visuals = Vec::new();

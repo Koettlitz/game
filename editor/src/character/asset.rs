@@ -10,7 +10,7 @@ use glaze::asset_set;
 
 pub type CharacterKindMap = AssetMap<CharacterResolverSet, CharacterKindAsset>;
 
-#[derive(Asset, TypePath, FromDef)]
+#[derive(Asset, TypePath, FromDef, Debug)]
 #[asset_set(base_path = "characters", progress_name = "characters")]
 pub struct CharacterKindAsset {
     pub spritesheet: CharacterSpritesheet,

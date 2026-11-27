@@ -48,11 +48,12 @@ fn spawn_tile_grid(
                 if let Some(tile_kind_ref) = &saved_tile_grid.grid[*pos.as_index()] {
                     let tile_kind = tile_kind_assets.require_handle(tile_kind_ref.handle())?;
                     let edge_config = edge_configs.require_handle(&tile_kind.edge_config)?;
-                    Some(Tile {
+                    let tile = Tile {
                         kind: tile_kind_ref.clone(),
                         group: edge_config.group.clone(),
                         sprite_stack: Vec::new(),
-                    })
+                    };
+                    Some(commands.spawn(tile).id())
                 } else {
                     None
                 },
