@@ -1,4 +1,7 @@
-use bevy::{input::mouse::MouseWheel, math::FloatPow, prelude::*};
+use bevy::{
+    ecs::system::SystemParam, input::mouse::MouseWheel, math::FloatPow, prelude::*,
+    window::PrimaryWindow,
+};
 
 use crate::ui::camera::render_target::PixelPerfectRenderPlugin;
 
@@ -17,6 +20,30 @@ impl Plugin for CameraPlugin {
         app.add_plugins(PixelPerfectRenderPlugin)
             .add_systems(PreUpdate, detect_camera_movement)
             .add_systems(Update, (update_movement, apply_movement, scroll).chain());
+    }
+}
+
+#[derive(SystemParam)]
+pub struct ScreenToWorld<'w, 's> {
+    world_camera: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<WorldCamera>>,
+    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+}
+
+impl<'w, 's> ScreenToWorld<'w, 's> {
+    pub fn screen_to_world(&self, cursor_pos: Vec2) -> Result<Vec2> {
+        let (camera, camera_transform) = self.world_camera.single()?;
+        let window = self.window.single()?;
+
+        let target_size = camera
+            .logical_target_size()
+            .ok_or("world camera has no target size yet")?;
+
+        // Window logical pixels -> render-target texels.
+        let target_pos = cursor_pos / window.size() * target_size;
+
+        camera
+            .viewport_to_world_2d(camera_transform, target_pos)
+            .map_err(|e| format!("could not convert screen to world coords - {e}").into())
     }
 }
 

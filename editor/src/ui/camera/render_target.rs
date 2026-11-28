@@ -10,8 +10,7 @@ use bevy::{
     camera::{RenderTarget, visibility::RenderLayers},
     image::ImageSampler,
     prelude::*,
-    render::render_resource::{Extent3d, TextureFormat},
-    window::WindowResized,
+    render::render_resource::TextureFormat,
 };
 
 use crate::ui::camera::CameraMovement;
@@ -28,7 +27,7 @@ pub struct PixelPerfectRenderPlugin;
 impl Plugin for PixelPerfectRenderPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup_render_target)
-            .add_systems(Update, resize_render_target);
+            .add_systems(PostUpdate, resize_render_target);
     }
 }
 
@@ -55,17 +54,9 @@ fn setup_render_target(
         return;
     };
 
-    let mut image = Image::new_target_texture(
-        ensure_pixel_perfect_size(window.width()),
-        ensure_pixel_perfect_size(window.height()),
-        TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
-    );
-    image.sampler = ImageSampler::nearest();
-    let image_handle = images.add(image);
+    let size = render_target_size(window, 1.0);
+    let image_handle = images.add(new_render_target_image(size));
 
-    // Game-world camera: renders your existing scene (default layer 0,
-    // untouched) into the texture instead of straight to the window.
     commands.spawn((
         Camera2d,
         Camera {
@@ -77,7 +68,6 @@ fn setup_render_target(
         WorldCamera,
     ));
 
-    // The sprite that displays the rendered texture, scaled to fill the window.
     commands.spawn((
         Sprite {
             image: image_handle.clone(),
@@ -87,8 +77,6 @@ fn setup_render_target(
         BlitSprite,
     ));
 
-    // The camera that actually renders to the window. It only sees the
-    // blit sprite (layer 1), never the game world (layer 0) directly.
     commands.spawn((Camera2d, RenderLayers::layer(BLIT_LAYER), FinalCamera));
 
     commands.insert_resource(GameTexture {
@@ -97,21 +85,54 @@ fn setup_render_target(
 }
 
 fn resize_render_target(
-    mut resize_events: MessageReader<WindowResized>,
-    game_texture: Res<GameTexture>,
+    windows: Query<&Window>,
+    final_camera: Query<&Projection, With<FinalCamera>>,
+    mut world_camera: Query<&mut RenderTarget, With<WorldCamera>>,
+    mut blit: Query<&mut Sprite, With<BlitSprite>>,
+    mut game_texture: ResMut<GameTexture>,
     mut images: ResMut<Assets<Image>>,
-) {
-    let Some(event) = resize_events.read().last() else {
-        return;
+) -> Result {
+    let window = windows.single()?;
+    let Projection::Orthographic(ortho) = final_camera.single()? else {
+        error!("resizing only implemented for orthographic projection");
+        return Ok(());
     };
 
-    if let Some(mut image) = images.get_mut(&game_texture.image) {
-        image.resize(Extent3d {
-            width: ensure_pixel_perfect_size(event.width),
-            height: ensure_pixel_perfect_size(event.height),
-            depth_or_array_layers: 1,
-        });
+    let size = render_target_size(window, ortho.scale);
+
+    if let Some(image) = images.get(&game_texture.image)
+        && image.size() == size
+    {
+        return Ok(());
     }
+
+    // Gotta recreate the whole image, cause resizing it freezes the whole rendering for some
+    // reason
+    let new_handle = images.add(new_render_target_image(size));
+
+    *world_camera.single_mut()? = RenderTarget::Image(new_handle.clone().into());
+    blit.single_mut()?.image = new_handle.clone();
+    game_texture.image = new_handle;
+
+    Ok(())
+}
+
+fn new_render_target_image(size: UVec2) -> Image {
+    let mut image = Image::new_target_texture(
+        size.x,
+        size.y,
+        TextureFormat::Rgba8Unorm,
+        Some(TextureFormat::Rgba8UnormSrgb),
+    );
+    image.sampler = ImageSampler::nearest();
+    image
+}
+
+fn render_target_size(window: &Window, scale: f32) -> UVec2 {
+    UVec2::new(
+        ensure_pixel_perfect_size(window.width() * scale),
+        ensure_pixel_perfect_size(window.height() * scale),
+    )
 }
 
 fn ensure_pixel_perfect_size(size: f32) -> u32 {

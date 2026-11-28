@@ -3,8 +3,8 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
+use bevy::log;
 use bevy::prelude::*;
-use bevy::{ecs::system::SystemParam, log};
 use bevy_elf::AssetRef;
 use engine::{
     overworld::tile::{GridSize, TILE_SIZE_VEC2},
@@ -16,12 +16,10 @@ use crate::{
     lozo::{ExportLozo, SaveLozo},
     object::asset::{GameObjectKindAsset, GameObjectKindMap},
     tile::asset::{TileKindAsset, TileKindMap},
-    ui::{
-        camera::{CameraPlugin, FinalCamera, WorldCamera},
-        cursor::CursorPlugin,
-    },
+    ui::{camera::CameraPlugin, cursor::CursorPlugin},
 };
 
+pub use camera::ScreenToWorld;
 pub use cursor::{PlaceCharacter, PlaceObject, PlaceTile, RemoveTile, SpawnCursorSprite};
 
 mod camera;
@@ -73,28 +71,6 @@ impl CurrentLozo {
 impl ContainsEntity for CurrentLozo {
     fn entity(&self) -> Entity {
         self.0
-    }
-}
-
-#[derive(SystemParam)]
-struct ScreenToWorld<'w, 's> {
-    world_camera: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<WorldCamera>>,
-    final_camera: Query<'w, 's, &'static Projection, (With<Camera2d>, With<FinalCamera>)>,
-}
-
-impl<'w, 's> ScreenToWorld<'w, 's> {
-    pub fn screen_to_world(&self, cursor_pos: Vec2) -> Result<Vec2> {
-        let (world_camera, world_camera_transform) = self.world_camera.single()?;
-        match world_camera.viewport_to_world_2d(world_camera_transform, cursor_pos) {
-            Ok(world_pos) => {
-                if let Projection::Orthographic(projection) = self.final_camera.single()? {
-                    Ok(world_pos * projection.scale)
-                } else {
-                    Err("Expected orthographic projection, but was: {projection}".into())
-                }
-            }
-            Err(e) => Err(format!("could not convert screen to world coords - {e}").into()),
-        }
     }
 }
 
