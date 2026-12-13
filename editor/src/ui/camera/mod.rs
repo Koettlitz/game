@@ -132,10 +132,17 @@ fn apply_movement(mut query: Query<(&mut Transform, &CameraMovement)>) {
 
 fn scroll(
     mut mouse_wheel_reader: MessageReader<MouseWheel>,
+    buttons: Res<ButtonInput<KeyCode>>,
     mut camera: Query<&mut Projection, (With<Camera2d>, With<FinalCamera>)>,
 ) -> Result {
+    if !buttons.pressed(KeyCode::ControlLeft) && !buttons.pressed(KeyCode::ControlRight) {
+        mouse_wheel_reader.clear();
+        return Ok(());
+    }
+
     let Projection::Orthographic(ref mut projection) = *camera.single_mut()? else {
         error!("scrolling not implemented for non orthographic projection");
+        mouse_wheel_reader.clear();
         return Ok(());
     };
 

@@ -60,7 +60,7 @@ fn spawn_cursor_sprite(
     sprite.color = sprite.color.with_alpha(event.alpha);
 
     commands
-        .entity(event.cursor)
+        .entity(event.parent)
         .with_child((sprite, Transform::from_scale(CHARACTER_SPRITE_SCALE)));
 
     Ok(())

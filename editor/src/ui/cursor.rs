@@ -1,5 +1,6 @@
+use std::collections::HashSet;
+
 use bevy::{
-    input::mouse::MouseMotion,
     prelude::*,
     window::{CursorIcon, PrimaryWindow, SystemCursorIcon},
 };
@@ -16,12 +17,14 @@ use crate::{
     character::asset::CharacterKindAsset,
     object::asset::GameObjectKindAsset,
     tile::{Tile, asset::TileKindAsset},
-    ui::{CharacterKindKeyMap, CurrentLozo, GameObjectKindKeyMap, ScreenToWorld, TileKindKeyMap},
+    ui::{CurrentLozo, InputSystems, ScreenToWorld},
 };
 
 const CURSOR_SPRITE_ALPHA: f32 = 0.5;
 const CURSOR_Z: f32 = 500.0;
 const HALF_RESIZE_MARGIN: f32 = 4.0;
+pub const DEFAULT_TILE_BRUSH_SIZE: u16 = 1;
+pub const MAX_TILE_BRUSH_SIZE: u16 = 9;
 
 pub struct CursorPlugin;
 
@@ -31,29 +34,25 @@ impl Plugin for CursorPlugin {
             .add_message::<PlaceObject>()
             .add_message::<RemoveTile>()
             .add_message::<PlaceCharacter>()
+            .add_observer(change_tile_brush_size)
             .add_systems(Startup, init_cursor)
             .add_systems(
                 PreUpdate,
-                (((
-                    (
-                        update_cursor_position.run_if(resource_exists::<CurrentLozo>),
-                        (
-                            switch_cursor,
-                            update_cursor_on_move.run_if(
-                                resource_exists::<CurrentLozo>.and_then(on_message::<CursorMoved>),
-                            ),
-                        )
-                            .chain(),
-                    ),
+                (
+                    update_cursor_position
+                        .run_if(resource_exists::<CurrentLozo>)
+                        .before(InputSystems),
                     (place_tiles, place_object, resize_grid_by_dragging)
                         .run_if(resource_exists::<CurrentLozo>),
                 )
-                    .chain(),)
-                    .run_if(in_state(ProgressState::Finished)),),
+                    .chain()
+                    .run_if(in_state(ProgressState::Finished)),
             )
             .add_systems(
-                PostUpdate,
-                update_cursor_sprite.run_if(in_state(ProgressState::Finished)),
+                Update,
+                update_cursor_sprite.run_if(
+                    in_state(ProgressState::Finished).and_then(resource_exists::<CurrentLozo>),
+                ),
             );
     }
 }
@@ -88,11 +87,17 @@ pub struct PlaceCharacter {
 
 #[derive(Component, Default, Debug)]
 #[require(Visibility, Transform)]
-enum Cursor {
+pub enum Cursor {
     #[default]
     Default,
-    Resize(ResizeCursor),
-    GroundTile(AssetRef<TileKindAsset>),
+    Resize {
+        resize: ResizeCursor,
+        locked: bool,
+    },
+    GroundTile {
+        asset: AssetRef<TileKindAsset>,
+        size: u16,
+    },
     Object(AssetRef<GameObjectKindAsset>),
     Character {
         asset: AssetRef<CharacterKindAsset>,
@@ -104,16 +109,25 @@ impl PartialEq for Cursor {
     fn eq(&self, other: &Self) -> bool {
         match self {
             Self::Default => matches!(other, Self::Default),
-            Self::Resize(resize) => {
-                if let Self::Resize(other) = other {
-                    resize == other
+            Self::Resize { resize, .. } => {
+                if let Self::Resize {
+                    resize: other_resize,
+                    ..
+                } = other
+                {
+                    resize == other_resize
                 } else {
                     false
                 }
             }
-            Self::GroundTile(kind) => {
-                if let Self::GroundTile(other) = other {
-                    kind.id() == other.id()
+            Self::GroundTile {
+                asset: this_asset, ..
+            } => {
+                if let Self::GroundTile {
+                    asset: other_asset, ..
+                } = other
+                {
+                    this_asset.id() == other_asset.id()
                 } else {
                     false
                 }
@@ -141,17 +155,24 @@ impl PartialEq for Cursor {
 }
 
 impl Cursor {
-    fn can_switch_to_resize(&self, mouse: &ButtonInput<MouseButton>) -> bool {
+    pub fn new_resize(resize: ResizeCursor) -> Self {
+        Cursor::Resize {
+            resize,
+            locked: false,
+        }
+    }
+
+    pub fn can_switch_resize(&self) -> bool {
         match self {
             Cursor::Default => true,
-            Cursor::Resize(_) => !mouse.pressed(MouseButton::Left),
+            Cursor::Resize { locked, .. } => !locked,
             _ => false,
         }
     }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-enum ResizeCursor {
+pub enum ResizeCursor {
     Top,
     Left,
     Right,
@@ -164,7 +185,7 @@ enum ResizeCursor {
 
 impl ResizeCursor {
     /// World space (y up): `min` is the bottom-left corner, `max` the top-right.
-    fn from_position(cursor: Vec2, a: Vec2, b: Vec2) -> Option<Self> {
+    pub fn from_position(cursor: Vec2, a: Vec2, b: Vec2) -> Option<Self> {
         #[derive(Clone, Copy, Debug)]
         enum Edge {
             Min,
@@ -255,73 +276,26 @@ fn update_cursor_position(
     Ok(())
 }
 
-fn switch_cursor(
-    keys: Res<ButtonInput<KeyCode>>,
+#[derive(Event)]
+pub struct ChangeTileBrushSize(pub i16);
+
+fn change_tile_brush_size(
+    event: On<ChangeTileBrushSize>,
     mut cursor: Query<&mut Cursor>,
-    character_kind_keymap: Res<CharacterKindKeyMap>,
-    tilekind_keymap: Res<TileKindKeyMap>,
-    objectkind_keymap: Res<GameObjectKindKeyMap>,
 ) -> Result {
-    if keys.just_pressed(KeyCode::Escape) {
-        *cursor.single_mut()? = Cursor::Default;
-    }
-
-    if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
-        for key in keys.get_just_pressed() {
-            if let Some(handle) = objectkind_keymap.0.get(key) {
-                *cursor.single_mut()? = Cursor::Object(handle.clone());
-            }
-        }
-    } else if keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight) {
-        for key in keys.get_just_pressed() {
-            if let Some(handle) = character_kind_keymap.0.get(key) {
-                *cursor.single_mut()? = Cursor::Character {
-                    asset: handle.clone(),
-                    orientation: Orientation::default(),
-                };
-            }
-        }
-    } else {
-        for key in keys.get_just_pressed() {
-            if let Some(handle) = tilekind_keymap.0.get(key) {
-                *cursor.single_mut()? = Cursor::GroundTile(handle.clone());
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn update_cursor_on_move(
-    mut cursor: Query<&mut Cursor>,
-    mouse_btn: Res<ButtonInput<MouseButton>>,
-    current_lozo: Res<CurrentLozo>,
-    grid_size: Query<&GridSize>,
-    window: Query<&Window, With<PrimaryWindow>>,
-    screen_to_world: ScreenToWorld,
-) -> Result {
-    if !cursor.single()?.can_switch_to_resize(&mouse_btn) {
-        return Ok(());
-    }
-
-    let Some(cursor_position) = window.single()?.cursor_position() else {
+    let mut cursor = cursor.single_mut()?;
+    // Read through `&*cursor` so change detection only fires on a real change.
+    let Cursor::GroundTile { size, .. } = &*cursor else {
         return Ok(());
     };
 
-    let cursor_position = screen_to_world.screen_to_world(cursor_position)?;
-    let grid_size = grid_size.get(current_lozo.entity())?;
+    let new_size = (*size as i16 + event.0).clamp(1, MAX_TILE_BRUSH_SIZE as i16) as u16;
+    if new_size == *size {
+        return Ok(());
+    }
 
-    if let Some(resize_cursor) =
-        ResizeCursor::from_position(cursor_position, grid_size.min(), grid_size.max())
-    {
-        let new_value = Cursor::Resize(resize_cursor);
-        if *cursor.single()? != new_value {
-            *cursor.single_mut()? = Cursor::Resize(resize_cursor);
-        }
-    } else {
-        if matches!(*cursor.single()?, Cursor::Resize(_)) {
-            *cursor.single_mut()? = Cursor::Default;
-        }
+    if let Cursor::GroundTile { ref mut size, .. } = *cursor {
+        *size = new_size;
     }
 
     Ok(())
@@ -340,9 +314,29 @@ fn update_cursor_sprite(
         }
 
         match *cursor {
-            Cursor::GroundTile(ref tile_kind) => {
+            Cursor::GroundTile {
+                ref asset,
+                ref size,
+            } => {
                 commands.entity(entity).remove::<CursorIcon>();
-                commands.trigger(SpawnCursorSprite::new(entity, tile_kind.handle().clone()));
+
+                // Brush around the origin: children are positioned relative to the cursor.
+                for tile_offset in brush(IVec2::ZERO, *size) {
+                    let sprite_offset = tile_offset.as_vec2() * TILE_SIZE as f32;
+                    let transform_entity = commands
+                        .spawn((
+                            Transform::from_translation(sprite_offset.extend(0.0)),
+                            Visibility::Visible,
+                        ))
+                        .id();
+
+                    commands.entity(entity).add_child(transform_entity);
+
+                    commands.trigger(SpawnCursorSprite::new(
+                        transform_entity,
+                        asset.handle().clone(),
+                    ));
+                }
             }
             Cursor::Object(ref object_handle) => {
                 commands.entity(entity).remove::<CursorIcon>();
@@ -355,7 +349,7 @@ fn update_cursor_sprite(
                 commands.entity(entity).remove::<CursorIcon>();
                 commands.trigger(SpawnCursorSprite::new(entity, asset.handle().clone()));
             }
-            Cursor::Resize(resize) => {
+            Cursor::Resize { resize, .. } => {
                 commands
                     .entity(window.single()?)
                     .insert(CursorIcon::from(resize.icon()));
@@ -373,92 +367,120 @@ fn update_cursor_sprite(
 
 #[derive(Event)]
 pub struct SpawnCursorSprite<A: Asset> {
-    pub cursor: Entity,
+    pub parent: Entity,
     pub asset: Handle<A>,
     pub alpha: f32,
 }
 
 impl<A: Asset> SpawnCursorSprite<A> {
-    fn new(cursor: Entity, asset: Handle<A>) -> Self {
+    fn new(parent: Entity, asset: Handle<A>) -> Self {
         Self {
-            cursor,
+            parent,
             asset,
             alpha: CURSOR_SPRITE_ALPHA,
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Default)]
+struct Stroke {
+    last: Option<IVec2>,
+    erasing: bool,
+}
+
 fn place_tiles(
-    mut mouse_motion: MessageReader<MouseMotion>,
-    screen_to_world: ScreenToWorld,
-    window: Query<&Window, With<PrimaryWindow>>,
     mouse_btn: Res<ButtonInput<MouseButton>>,
     cursor: Query<(&Cursor, &Transform)>,
     current_lozo: Res<CurrentLozo>,
-    mut place_tile_writer: MessageWriter<PlaceTile>,
-    mut remove_tile_writer: MessageWriter<RemoveTile>,
+    mut stroke: Local<Stroke>,
+    mut place: MessageWriter<PlaceTile>,
+    mut remove: MessageWriter<RemoveTile>,
 ) -> Result {
-    let left_pressed = mouse_btn.pressed(MouseButton::Left);
-    let right_pressed = mouse_btn.pressed(MouseButton::Right);
-    if !left_pressed && !right_pressed {
-        return Ok(());
-    }
-
-    let (Cursor::GroundTile(tile_kind), cursor_transform) = cursor.single()? else {
+    let left = mouse_btn.pressed(MouseButton::Left);
+    let right = mouse_btn.pressed(MouseButton::Right);
+    let (Cursor::GroundTile { asset, size }, transform) = cursor.single()? else {
+        stroke.last = None;
         return Ok(());
     };
+    if !left && !right {
+        stroke.last = None;
+        return Ok(());
+    }
+    // Switching between painting and erasing starts a new stroke.
+    if stroke.erasing != right {
+        stroke.last = None;
+        stroke.erasing = right;
+    }
 
-    if let Some(mouse_motion) = mouse_motion.read().next() {
-        let window = window.single()?;
-        let Some(cursor_position) = window.cursor_position() else {
-            return Ok(());
-        };
+    let tile_size = TILE_SIZE as f32;
+    let current = (transform.translation.truncate() / tile_size)
+        .floor()
+        .as_ivec2();
+    if stroke.last == Some(current) {
+        return Ok(()); // nothing new to paint
+    }
+    let from = stroke.last.unwrap_or(current);
+    stroke.last = Some(current);
 
-        let delta = mouse_motion.delta * window.scale_factor();
-        let mut starting_pos = cursor_position - delta;
-        let tile_step_size = TILE_SIZE as f32;
-        let tile_step = mouse_motion
-            .delta
-            .clamp_length(tile_step_size, tile_step_size);
-        let step_count = (delta.length() / tile_step.length()).ceil() as usize;
+    let mut cells = HashSet::new();
+    for center in line(from, current) {
+        cells.extend(brush(center, *size));
+    }
 
-        for _ in 0..step_count {
-            let world_position = screen_to_world.screen_to_world(starting_pos)?;
-
-            if left_pressed {
-                place_tile_writer.write(PlaceTile {
-                    lozo_entity: current_lozo.entity(),
-                    world_position,
-                    tile_kind: tile_kind.clone(),
-                });
-            } else if right_pressed {
-                remove_tile_writer.write(RemoveTile {
-                    lozo_entity: current_lozo.entity(),
-                    world_position,
-                });
-            }
-
-            starting_pos += tile_step;
-        }
-    } else {
-        let world_position = cursor_transform.translation.truncate();
-
-        if left_pressed {
-            place_tile_writer.write(PlaceTile {
+    let lozo_entity = current_lozo.entity();
+    for cell in cells {
+        let world_position = (cell.as_vec2() + 0.5) * tile_size;
+        if left {
+            place.write(PlaceTile {
+                lozo_entity,
                 world_position,
-                lozo_entity: current_lozo.entity(),
-                tile_kind: tile_kind.clone(),
+                tile_kind: asset.clone(),
             });
-        } else if right_pressed {
-            remove_tile_writer.write(RemoveTile {
+        } else {
+            remove.write(RemoveTile {
+                lozo_entity,
                 world_position,
-                lozo_entity: current_lozo.entity(),
             });
         }
     }
-
     Ok(())
+}
+
+/// Bresenham line, both ends included.
+fn line(a: IVec2, b: IVec2) -> impl Iterator<Item = IVec2> {
+    let d = (b - a).abs();
+    let s = (b - a).signum();
+    let mut err = d.x - d.y;
+    let mut p = a;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let out = p;
+        if p == b {
+            done = true;
+            return Some(out);
+        }
+        let e2 = 2 * err;
+        if e2 > -d.y {
+            err -= d.y;
+            p.x += s.x;
+        }
+        if e2 < d.x {
+            err += d.x;
+            p.y += s.y;
+        }
+        Some(out)
+    })
+}
+
+/// Square brush. Even sizes lean towards +x/+y.
+fn brush(center: IVec2, size: u16) -> impl Iterator<Item = IVec2> {
+    let n = size.max(1) as i32;
+    let lo = -(n - 1) / 2;
+    let hi = lo + n;
+    (lo..hi).flat_map(move |dy| (lo..hi).map(move |dx| center + IVec2::new(dx, dy)))
 }
 
 fn place_object(
@@ -497,7 +519,7 @@ fn place_object(
 
 #[derive(Clone, Copy)]
 struct ResizeDrag {
-    handle: ResizeCursor,
+    resize: ResizeCursor,
     /// Snapped cursor position when the button went down (world space).
     start: Vec2,
     start_size: UVec2,
@@ -526,9 +548,9 @@ fn resize_grid_by_dragging(
         let Some(state) = drag.as_mut() else {
             // Start a drag only on the frame the button goes down over a handle.
             if buttons.just_pressed(MouseButton::Left) {
-                if let Cursor::Resize(handle) = cursor {
+                if let Cursor::Resize { resize, .. } = cursor {
                     *drag = Some(ResizeDrag {
-                        handle: *handle,
+                        resize: *resize,
                         start: position,
                         start_size: grid_size.as_uvec2(),
                         applied: IVec2::ZERO,
@@ -546,7 +568,7 @@ fn resize_grid_by_dragging(
         // How far the dragged edge moved outward, per axis (0 on an axis that isn't dragged).
         // Each side may shrink at most until a 2-tile-wide/high grid remains.
         let min = IVec2::ONE - (state.start_size / 2).as_ivec2();
-        let wanted = (tiles * state.handle.outward_signs()).max(min);
+        let wanted = (tiles * state.resize.outward_signs()).max(min);
 
         if let Some(removed) = resize_grid(&mut grid, &mut grid_size, wanted - state.applied) {
             for (_, tile_entity) in removed {

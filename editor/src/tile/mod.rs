@@ -209,11 +209,11 @@ fn spawn_cursor_sprite(
     };
     sprite.color = sprite.color.with_alpha(event.alpha);
 
-    let mut cursor_commands = commands.entity(event.cursor);
+    let mut parent = commands.entity(event.parent);
     if let Some(animation_ref) = animation_ref {
-        cursor_commands.with_child((sprite, Animated::by(animation_ref.handle().clone())));
+        parent.with_child((sprite, Animated::by(animation_ref.handle().clone())));
     } else {
-        cursor_commands.with_child(sprite);
+        parent.with_child(sprite);
     }
 
     Ok(())

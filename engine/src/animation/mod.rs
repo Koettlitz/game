@@ -122,7 +122,7 @@ fn update_changed_sprites(
     animation_assets: Res<Assets<SpriteAnimationAsset>>,
     timers_asset: Res<Assets<AnimationTimersAsset>>,
     mut commands: Commands,
-) -> Result<()> {
+) -> Result {
     for (sprite_entity, mut sprite, Animated(handle)) in &mut sprites {
         let asset = animation_assets.require_handle(handle)?;
         let spawned_timer = spawn_timer(

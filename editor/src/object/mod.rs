@@ -43,10 +43,10 @@ fn spawn_cursor_sprite(
                 Transform::from_translation(offset.extend(0.0)),
             ))
             .id();
-        commands.entity(event.cursor).add_child(offset);
+        commands.entity(event.parent).add_child(offset);
         commands.entity(offset)
     } else {
-        commands.entity(event.cursor)
+        commands.entity(event.parent)
     };
 
     for (mut sprite, transform) in sprites {

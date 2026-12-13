@@ -120,7 +120,7 @@ impl GridSize {
         &'a self,
         world_position: impl Into<Vec2>,
     ) -> Option<GridPosition<'a>> {
-        let grid_position = self.to_grid_space(world_position);
+        let grid_position = self.world_to_grid_unchecked(world_position);
         if self.contains_arbitrary(grid_position) {
             Some(GridPosition {
                 pos: grid_position.as_uvec2(),
@@ -131,12 +131,12 @@ impl GridSize {
         }
     }
 
-    fn to_grid_space(self, world_position: impl Into<Vec2>) -> Vec2 {
+    pub fn world_to_grid_unchecked(self, world_position: impl Into<Vec2>) -> Vec2 {
         let world_position = world_position.into();
-        let half_size = self.half_world_size();
+        let half_world_size = self.half_world_size();
         Vec2 {
-            x: world_position.x + half_size.x,
-            y: half_size.y - world_position.y,
+            x: world_position.x + half_world_size.x,
+            y: half_world_size.y - world_position.y,
         } / TILE_SIZE_VEC2
     }
 
@@ -173,8 +173,9 @@ impl GridSize {
         position.x < self.width() && position.y < self.height()
     }
 
-    pub fn contains_arbitrary(&self, position: impl Into<Vec2>) -> bool {
-        let position = position.into();
+    /// Tells whether `grid_position` in grid space coordinates is inside this grid or not
+    pub fn contains_arbitrary(&self, grid_position: impl Into<Vec2>) -> bool {
+        let position = grid_position.into();
         position.x >= 0.0
             && position.x < self.width() as f32
             && position.y >= 0.0
@@ -344,7 +345,7 @@ impl<T: Default> Grid<T> {
         let mut max = size.as_vec2();
 
         for pos in world_positions {
-            let pos = size.to_grid_space(pos);
+            let pos = size.world_to_grid_unchecked(pos);
 
             min.x = min.x.min(pos.x);
             min.y = min.y.min(pos.y);
