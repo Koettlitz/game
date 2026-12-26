@@ -54,7 +54,7 @@ fn save_characters(
     for (i, (id, character, transform)) in characters.iter().enumerate() {
         let position = grid_size
             .get(event.lozo_entity)?
-            .world_to_grid(transform.translation.truncate())
+            .world_to_grid(transform)
             .ok_or_else(|| format!("characer out of grid bounds: {}", transform.translation))?
             .as_uvec2();
 

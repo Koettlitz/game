@@ -10,7 +10,7 @@ use engine::{
             CHARACTER_SPRITE_SCALE, Orientation,
             asset::{CharacterState, CharacterVisual},
         },
-        lozo::LozoCommands,
+        lozo::{InLozo, LozoCommands},
         tile::GridSize,
     },
     progress::ProgressState,
@@ -18,7 +18,7 @@ use engine::{
 
 use asset::CharacterKindAsset;
 
-use crate::ui::{PlaceCharacter, SpawnCursorSprite};
+use crate::ui::{GridShrunk, PlaceCharacter, SpawnCursorSprite};
 
 pub mod asset;
 pub mod io;
@@ -38,7 +38,8 @@ impl Plugin for CharacterPlugin {
                 Update,
                 place_character.run_if(in_state(ProgressState::Finished)),
             )
-            .add_observer(spawn_cursor_sprite);
+            .add_observer(spawn_cursor_sprite)
+            .add_observer(remove_characters_outside_grid);
     }
 }
 
@@ -71,6 +72,24 @@ fn spawn_cursor_sprite(
 pub struct Character {
     pub asset_ref: AssetRef<CharacterKindAsset>,
     pub orientation: Orientation,
+}
+
+/// Despawns every character of the shrunk lozo that stands outside the grid.
+fn remove_characters_outside_grid(
+    event: On<GridShrunk>,
+    grid_size: Query<&GridSize>,
+    characters: Query<(Entity, &Transform, &InLozo), With<Character>>,
+    mut commands: Commands,
+) -> Result {
+    let grid_size = grid_size.get(event.lozo_entity)?;
+
+    for (entity, transform, in_lozo) in &characters {
+        if in_lozo.entity() == event.lozo_entity && !grid_size.contains(transform) {
+            commands.entity(entity).despawn();
+        }
+    }
+
+    Ok(())
 }
 
 fn place_character(

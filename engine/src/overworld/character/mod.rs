@@ -229,14 +229,12 @@ fn apply_behaviours(
         match behaviour {
             CharacterBehaviour::Walking { route, next } => {
                 let grid_size = grid_size.get(in_lozo.entity())?;
-                let current_pos = grid_size
-                    .world_to_grid(transform.translation.truncate())
-                    .ok_or_else(|| {
-                        format!(
-                            "character is at invalid grid position: {}",
-                            transform.translation
-                        )
-                    })?;
+                let current_pos = grid_size.world_to_grid(transform).ok_or_else(|| {
+                    format!(
+                        "character is at invalid grid position: {}",
+                        transform.translation
+                    )
+                })?;
                 let next_pos = route.targets[*next];
 
                 let direction = if next_pos.x != current_pos.x && next_pos.y != current_pos.y {
@@ -284,11 +282,12 @@ fn update_behaviours(
 
     match &mut *behaviour {
         CharacterBehaviour::Walking { route, next } => {
-            let world_pos = transform.translation.truncate();
             let current_pos = grid_size
                 .get(in_lozo.entity())?
-                .world_to_grid(world_pos)
-                .ok_or(CharacterPositionOutOfGridBounds(world_pos))?;
+                .world_to_grid(transform)
+                .ok_or_else(|| {
+                    CharacterPositionOutOfGridBounds(transform.translation.truncate())
+                })?;
             let next_pos = route.targets[*next];
 
             if *current_pos == next_pos {
@@ -544,10 +543,9 @@ fn start_tile_transition(
 ) -> Result {
     let (entity, transform, orientation, in_lozo) = character.get_mut(event.0)?;
     let (grid_size, grid) = lozo_query.get(in_lozo.entity())?;
-    let world_pos = transform.translation.truncate();
     let origin = grid_size
-        .world_to_grid(world_pos)
-        .ok_or(CharacterPositionOutOfGridBounds(world_pos))?;
+        .world_to_grid(transform)
+        .ok_or_else(|| CharacterPositionOutOfGridBounds(transform.translation.truncate()))?;
 
     let Some(target) = origin.neighbor(&orientation.as_neighbor()) else {
         return Ok(());

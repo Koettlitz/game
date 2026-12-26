@@ -50,7 +50,7 @@ fn save_game_objects(
     for (i, (object, transform, id)) in objects_query.iter().enumerate() {
         let position = grid_size
             .get(event.lozo_entity)?
-            .world_to_grid(transform.translation.truncate())
+            .world_to_grid(transform)
             .ok_or_else(|| format!("object position out of grid bounds: {:?}", transform))?;
 
         objects.push((

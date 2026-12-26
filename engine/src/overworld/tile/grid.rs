@@ -73,6 +73,29 @@ where
     Ok((grid, size))
 }
 
+/// Anything that has a 2D position in world space.
+pub trait WorldPosition {
+    fn world_position(&self) -> Vec2;
+}
+
+impl WorldPosition for Vec2 {
+    fn world_position(&self) -> Vec2 {
+        *self
+    }
+}
+
+impl WorldPosition for Transform {
+    fn world_position(&self) -> Vec2 {
+        self.translation.truncate()
+    }
+}
+
+impl<T: WorldPosition + ?Sized> WorldPosition for &T {
+    fn world_position(&self) -> Vec2 {
+        (**self).world_position()
+    }
+}
+
 #[derive(Component, Copy, Clone, Debug)]
 pub struct GridSize(UVec2);
 impl GridSize {
@@ -118,7 +141,7 @@ impl GridSize {
 
     pub fn world_to_grid<'a>(
         &'a self,
-        world_position: impl Into<Vec2>,
+        world_position: impl WorldPosition,
     ) -> Option<GridPosition<'a>> {
         let grid_position = self.world_to_grid_unchecked(world_position);
         if self.contains_arbitrary(grid_position) {
@@ -131,8 +154,8 @@ impl GridSize {
         }
     }
 
-    pub fn world_to_grid_unchecked(self, world_position: impl Into<Vec2>) -> Vec2 {
-        let world_position = world_position.into();
+    pub fn world_to_grid_unchecked(&self, world_position: impl WorldPosition) -> Vec2 {
+        let world_position = world_position.world_position();
         let half_world_size = self.half_world_size();
         Vec2 {
             x: world_position.x + half_world_size.x,
@@ -168,9 +191,13 @@ impl GridSize {
         IterAround::new(self)
     }
 
-    pub fn contains(&self, position: impl Into<UVec2>) -> bool {
+    pub fn contains_grid_pos(&self, position: impl Into<UVec2>) -> bool {
         let position = position.into();
         position.x < self.width() && position.y < self.height()
+    }
+
+    pub fn contains(&self, world_position: impl WorldPosition) -> bool {
+        self.contains_arbitrary(self.world_to_grid_unchecked(world_position))
     }
 
     /// Tells whether `grid_position` in grid space coordinates is inside this grid or not
@@ -561,7 +588,7 @@ impl<'a> Display for GridPosition<'a> {
 impl<'a> GridPosition<'a> {
     pub fn new(position: impl Into<UVec2>, grid_size: &'a GridSize) -> Option<Self> {
         let position = position.into();
-        if grid_size.contains(position) {
+        if grid_size.contains_grid_pos(position) {
             Some(Self {
                 pos: position,
                 grid_size,
@@ -766,8 +793,8 @@ mod test {
         );
     }
 
-    fn test_to_grid_pos(world_position: impl Into<Vec2>, expected: impl Into<UVec2>) {
-        let Some(result) = GRID_SIZE.world_to_grid(world_position.into()) else {
+    fn test_to_grid_pos(world_position: Vec2, expected: impl Into<UVec2>) {
+        let Some(result) = GRID_SIZE.world_to_grid(world_position) else {
             panic!("expected grid center, but got None");
         };
         assert_eq!(*result, expected.into());

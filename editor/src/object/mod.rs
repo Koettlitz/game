@@ -1,11 +1,12 @@
-use crate::ui::{PlaceObject, SpawnCursorSprite};
+use crate::ui::{GridShrunk, PlaceObject, SpawnCursorSprite};
 use asset::{Door, GameObjectAssetPlugin, GameObjectKindAsset};
 use bevy::prelude::*;
 use bevy_elf::AssetRef;
 use engine::animation::SpriteAnimationAsset;
 use engine::asset::AssetsExt;
 use engine::overworld::CHARACTER_LAYER;
-use engine::overworld::lozo::LozoCommands;
+use engine::overworld::lozo::{InLozo, LozoCommands};
+use engine::overworld::tile::GridSize;
 use engine::progress::ProgressState;
 
 pub mod asset;
@@ -21,6 +22,7 @@ impl Plugin for GameObjectPlugin {
             io::load::GameObjectLoadPlugin,
         ))
         .add_observer(spawn_cursor_sprite)
+        .add_observer(remove_objects_outside_grid)
         .add_systems(
             Update,
             place_object.run_if(in_state(ProgressState::Finished)),
@@ -52,6 +54,45 @@ fn spawn_cursor_sprite(
     for (mut sprite, transform) in sprites {
         sprite.color = sprite.color.with_alpha(event.alpha);
         parent.with_child((sprite, transform));
+    }
+
+    Ok(())
+}
+
+/// Despawns every object of the shrunk lozo that occupies a tile outside the grid.
+fn remove_objects_outside_grid(
+    event: On<GridShrunk>,
+    grid_size: Query<&GridSize>,
+    objects: Query<(Entity, &GameObject, &Transform, &InLozo)>,
+    object_kinds: Res<Assets<GameObjectKindAsset>>,
+    mut commands: Commands,
+) -> Result {
+    let grid_size = grid_size.get(event.lozo_entity)?;
+
+    for (entity, game_object, transform, in_lozo) in &objects {
+        if in_lozo.entity() != event.lozo_entity {
+            continue;
+        }
+        let kind = object_kinds.require_handle(game_object.kind_ref().handle())?;
+        let pos = grid_size.world_to_grid_unchecked(transform).floor();
+
+        let mut occupied = vec![pos];
+        if let Some(collision_box) = kind.collision_box() {
+            occupied.push(pos + collision_box.min.as_vec2());
+            occupied.push(pos + collision_box.max.as_vec2());
+        }
+        for door in kind.doors() {
+            occupied.push(grid_size.world_to_grid_unchecked(
+                transform.translation.truncate() + door.offset().as_vec2(),
+            ));
+        }
+
+        if occupied
+            .into_iter()
+            .any(|pos| !grid_size.contains_arbitrary(pos))
+        {
+            commands.entity(entity).despawn();
+        }
     }
 
     Ok(())

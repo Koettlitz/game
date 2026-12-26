@@ -62,14 +62,12 @@ fn export_objects(
         let object_kind = game_objects.require_handle(game_object.kind_ref().handle())?;
 
         if let Some(ref collision_box) = object_kind.collision_box() {
-            let object_pos = grid_size
-                .world_to_grid(transform.translation.truncate())
-                .ok_or_else(|| {
-                    format!(
-                        "position out of bounds: {}",
-                        transform.translation.truncate()
-                    )
-                })?;
+            let object_pos = grid_size.world_to_grid(transform).ok_or_else(|| {
+                format!(
+                    "position out of bounds: {}",
+                    transform.translation.truncate()
+                )
+            })?;
 
             for pos in CollisionBoxIter::from(collision_box) {
                 let pos = object_pos.as_ivec2() + pos;

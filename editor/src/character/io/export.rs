@@ -55,10 +55,7 @@ fn export_characters(
     for (i, (character, transform)) in character_query.iter().enumerate() {
         let character_kind = character_kinds.require_handle(character.asset_ref.handle())?;
 
-        let Some(position) = grid_size
-            .get(event.lozo_entity)?
-            .world_to_grid(transform.translation.truncate())
-        else {
+        let Some(position) = grid_size.get(event.lozo_entity)?.world_to_grid(transform) else {
             return Err(BevyError::from(format!(
                 "character position out of grid bounds {}",
                 transform.translation

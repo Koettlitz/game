@@ -9,7 +9,9 @@ use engine::{
 use crate::ui::{camera::CameraPlugin, cursor::CursorPlugin, pc_input::PcInputPlugin};
 
 pub use camera::ScreenToWorld;
-pub use cursor::{PlaceCharacter, PlaceObject, PlaceTile, RemoveTile, SpawnCursorSprite};
+pub use cursor::{
+    GridShrunk, PlaceCharacter, PlaceObject, PlaceTile, RemoveTile, SpawnCursorSprite,
+};
 
 mod camera;
 pub mod cursor;

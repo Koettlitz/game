@@ -77,6 +77,12 @@ pub struct PlaceObject {
     pub object_kind: AssetRef<GameObjectKindAsset>,
 }
 
+/// Triggered after the grid of `lozo_entity` lost tiles on at least one axis.
+#[derive(Event)]
+pub struct GridShrunk {
+    pub lozo_entity: Entity,
+}
+
 #[derive(Message)]
 pub struct PlaceCharacter {
     pub lozo_entity: Entity,
@@ -570,7 +576,8 @@ fn resize_grid_by_dragging(
         let min = IVec2::ONE - (state.start_size / 2).as_ivec2();
         let wanted = (tiles * state.resize.outward_signs()).max(min);
 
-        if let Some(removed) = resize_grid(&mut grid, &mut grid_size, wanted - state.applied) {
+        let delta = wanted - state.applied;
+        if let Some(removed) = resize_grid(&mut grid, &mut grid_size, delta) {
             for (_, tile_entity) in removed {
                 if let Some(tile_entity) = tile_entity {
                     let tile = tile_query.get(tile_entity)?;
@@ -581,6 +588,12 @@ fn resize_grid_by_dragging(
                 }
             }
             state.applied = wanted;
+
+            if delta.cmplt(IVec2::ZERO).any() {
+                commands.trigger(GridShrunk {
+                    lozo_entity: current_lozo.entity(),
+                });
+            }
         }
     }
 
