@@ -1,9 +1,12 @@
+use std::collections::HashSet;
+
 use crate::ui::{GridShrunk, PlaceObject, SpawnCursorSprite};
 use asset::{Door, GameObjectAssetPlugin, GameObjectKindAsset};
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_elf::AssetRef;
 use engine::animation::SpriteAnimationAsset;
 use engine::asset::AssetsExt;
+use engine::asset::spritesheet::topmost_sprite_at;
 use engine::overworld::CHARACTER_LAYER;
 use engine::overworld::lozo::{InLozo, LozoCommands};
 use engine::overworld::tile::GridSize;
@@ -150,6 +153,43 @@ fn place_object(
         }
     }
     Ok(())
+}
+
+/// Removes game objects by their sprites' area.
+#[derive(SystemParam)]
+pub struct GameObjectRemover<'w, 's> {
+    objects: Query<'w, 's, (Entity, &'static InLozo, &'static Children), With<GameObject>>,
+    sprites: Query<'w, 's, (&'static Sprite, &'static GlobalTransform), With<GameObjectSprite>>,
+    layouts: Res<'w, Assets<TextureAtlasLayout>>,
+    commands: Commands<'w, 's>,
+}
+
+impl GameObjectRemover<'_, '_> {
+    /// Despawns the object of `lozo` owning the topmost sprite that contains `world_position`,
+    /// skipping objects in `removed` and adding the despawned one to it.
+    /// Returns the world area of the hit sprite.
+    pub fn remove_at(
+        &mut self,
+        lozo: Entity,
+        world_position: Vec2,
+        removed: &mut HashSet<Entity>,
+    ) -> Option<Rect> {
+        let sprites = self
+            .objects
+            .iter()
+            .filter(|(entity, in_lozo, _)| in_lozo.entity() == lozo && !removed.contains(entity))
+            .flat_map(|(entity, _, children)| {
+                self.sprites
+                    .iter_many(children)
+                    .flatten()
+                    .map(move |(sprite, transform)| (entity, sprite, transform))
+            });
+        let (entity, area) = topmost_sprite_at(sprites, world_position, &self.layouts)?;
+
+        self.commands.entity(entity).despawn();
+        removed.insert(entity);
+        Some(area)
+    }
 }
 
 #[derive(Component)]

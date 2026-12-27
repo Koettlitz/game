@@ -14,8 +14,8 @@ use engine::{
 };
 
 use crate::{
-    character::asset::CharacterKindAsset,
-    object::asset::GameObjectKindAsset,
+    character::{CharacterRemover, asset::CharacterKindAsset},
+    object::{GameObjectRemover, asset::GameObjectKindAsset},
     tile::{Tile, asset::TileKindAsset},
     ui::{CurrentLozo, InputSystems, ScreenToWorld},
 };
@@ -42,8 +42,7 @@ impl Plugin for CursorPlugin {
                     update_cursor_position
                         .run_if(resource_exists::<CurrentLozo>)
                         .before(InputSystems),
-                    (place_tiles, place_object, resize_grid_by_dragging)
-                        .run_if(resource_exists::<CurrentLozo>),
+                    (place, remove, resize_grid_by_dragging).run_if(resource_exists::<CurrentLozo>),
                 )
                     .chain()
                     .run_if(in_state(ProgressState::Finished)),
@@ -388,68 +387,177 @@ impl<A: Asset> SpawnCursorSprite<A> {
     }
 }
 
-#[derive(Default)]
-struct Stroke {
-    last: Option<IVec2>,
-    erasing: bool,
-}
-
-fn place_tiles(
+fn place(
     mouse_btn: Res<ButtonInput<MouseButton>>,
     cursor: Query<(&Cursor, &Transform)>,
     current_lozo: Res<CurrentLozo>,
     mut stroke: Local<Stroke>,
-    mut place: MessageWriter<PlaceTile>,
-    mut remove: MessageWriter<RemoveTile>,
+    mut place_tile: MessageWriter<PlaceTile>,
+    mut place_object: MessageWriter<PlaceObject>,
+    mut place_character: MessageWriter<PlaceCharacter>,
 ) -> Result {
-    let left = mouse_btn.pressed(MouseButton::Left);
-    let right = mouse_btn.pressed(MouseButton::Right);
-    let (Cursor::GroundTile { asset, size }, transform) = cursor.single()? else {
-        stroke.last = None;
-        return Ok(());
-    };
-    if !left && !right {
-        stroke.last = None;
+    if !mouse_btn.pressed(MouseButton::Left) {
+        stroke.end();
         return Ok(());
     }
-    // Switching between painting and erasing starts a new stroke.
-    if stroke.erasing != right {
-        stroke.last = None;
-        stroke.erasing = right;
-    }
-
-    let tile_size = TILE_SIZE as f32;
-    let current = (transform.translation.truncate() / tile_size)
-        .floor()
-        .as_ivec2();
-    if stroke.last == Some(current) {
-        return Ok(()); // nothing new to paint
-    }
-    let from = stroke.last.unwrap_or(current);
-    stroke.last = Some(current);
-
-    let mut cells = HashSet::new();
-    for center in line(from, current) {
-        cells.extend(brush(center, *size));
-    }
-
+    let (cursor, transform) = cursor.single()?;
     let lozo_entity = current_lozo.entity();
+
+    match cursor {
+        Cursor::GroundTile { asset, size } => {
+            let Some(line) = stroke.advance(cursor_cell(transform)) else {
+                return Ok(()); // nothing new to paint
+            };
+            for cell in brush_cells(line, *size) {
+                place_tile.write(PlaceTile {
+                    lozo_entity,
+                    world_position: cell_center(cell),
+                    tile_kind: asset.clone(),
+                });
+            }
+        }
+        Cursor::Object(object_kind) => {
+            // Objects (and Characters) are placed one by one - no stroking
+            // -> end potentially started tile strokes
+            stroke.end();
+
+            if mouse_btn.just_pressed(MouseButton::Left) {
+                place_object.write(PlaceObject {
+                    lozo_entity,
+                    world_position: transform.translation.truncate(),
+                    object_kind: object_kind.clone(),
+                });
+            }
+        }
+        Cursor::Character { asset, orientation } => {
+            // No stroking for characters
+            stroke.end();
+
+            if mouse_btn.just_pressed(MouseButton::Left) {
+                place_character.write(PlaceCharacter {
+                    lozo_entity,
+                    character_kind: asset.clone(),
+                    world_position: transform.translation.truncate(),
+                    orientation: *orientation,
+                });
+            }
+        }
+        _ => stroke.end(),
+    }
+
+    Ok(())
+}
+
+fn remove(
+    mouse_btn: Res<ButtonInput<MouseButton>>,
+    cursor: Query<(&Cursor, &Transform)>,
+    current_lozo: Res<CurrentLozo>,
+    mut stroke: Local<Stroke>,
+    mut objects: GameObjectRemover,
+    mut characters: CharacterRemover,
+    mut remove_tile: MessageWriter<RemoveTile>,
+) -> Result {
+    if !mouse_btn.pressed(MouseButton::Right) {
+        stroke.end();
+        return Ok(());
+    }
+    let (cursor, transform) = cursor.single()?;
+    let size = match cursor {
+        Cursor::GroundTile { size, .. } => *size,
+        _ => 1,
+    };
+    let Some(line) = stroke.advance(cursor_cell(transform)) else {
+        return Ok(()); // nothing new to remove
+    };
+    let cells = brush_cells(line, size);
+
+    let lozo = current_lozo.entity();
+    let Stroke {
+        protected, removed, ..
+    } = &mut *stroke;
     for cell in cells {
-        let world_position = (cell.as_vec2() + 0.5) * tile_size;
-        if left {
-            place.write(PlaceTile {
-                lozo_entity,
-                world_position,
-                tile_kind: asset.clone(),
-            });
-        } else {
-            remove.write(RemoveTile {
-                lozo_entity,
+        let world_position = cell_center(cell);
+        let (area, removes_tiles) = match cursor {
+            Cursor::Default | Cursor::Resize { .. } => (
+                characters
+                    .remove_at(lozo, world_position, removed)
+                    .or_else(|| objects.remove_at(lozo, world_position, removed)),
+                true,
+            ),
+            Cursor::GroundTile { .. } => (None, true),
+            Cursor::Object(_) => (objects.remove_at(lozo, world_position, removed), false),
+            Cursor::Character { .. } => {
+                (characters.remove_at(lozo, world_position, removed), false)
+            }
+        };
+
+        if let Some(area) = area {
+            protected.extend(covered_cells(area));
+        } else if removes_tiles && !protected.contains(&cell) {
+            remove_tile.write(RemoveTile {
+                lozo_entity: lozo,
                 world_position,
             });
         }
     }
+
     Ok(())
+}
+
+#[derive(Default)]
+struct Stroke {
+    last: Option<IVec2>,
+    /// Cells covered by objects/characters removed in this stroke: their tiles stay.
+    protected: HashSet<IVec2>,
+    /// Objects/characters removed in this stroke (despawning is deferred).
+    removed: HashSet<Entity>,
+}
+
+impl Stroke {
+    fn end(&mut self) {
+        self.last = None;
+        self.protected.clear();
+        self.removed.clear();
+    }
+
+    /// Cells from the previous cursor cell to `current` (both included),
+    /// or `None` if the cursor is still in the same cell.
+    fn advance(&mut self, current: IVec2) -> Option<impl Iterator<Item = IVec2>> {
+        if self.last == Some(current) {
+            return None;
+        }
+        let from = self.last.replace(current).unwrap_or(current);
+        Some(line(from, current))
+    }
+}
+
+/// The tile cell the cursor is in.
+fn cursor_cell(transform: &Transform) -> IVec2 {
+    (transform.translation.truncate() / TILE_SIZE as f32)
+        .floor()
+        .as_ivec2()
+}
+
+/// World position of the center of `cell`.
+fn cell_center(cell: IVec2) -> Vec2 {
+    (cell.as_vec2() + 0.5) * TILE_SIZE as f32
+}
+
+/// Cells whose center lies inside `rect`, matching how removal hit-tests cell centers.
+fn covered_cells(rect: Rect) -> impl Iterator<Item = IVec2> {
+    let tile_size = TILE_SIZE as f32;
+    let min = (rect.min / tile_size - 0.5).ceil().as_ivec2();
+    let max = (rect.max / tile_size - 0.5).floor().as_ivec2();
+    (min.y..=max.y).flat_map(move |y| (min.x..=max.x).map(move |x| IVec2::new(x, y)))
+}
+
+/// All cells covered by a square brush of `size` moved along `line`.
+fn brush_cells(line: impl Iterator<Item = IVec2>, size: u16) -> HashSet<IVec2> {
+    let mut cells = HashSet::new();
+    for center in line {
+        cells.extend(brush(center, size));
+    }
+    cells
 }
 
 /// Bresenham line, both ends included.
@@ -487,40 +595,6 @@ fn brush(center: IVec2, size: u16) -> impl Iterator<Item = IVec2> {
     let lo = -(n - 1) / 2;
     let hi = lo + n;
     (lo..hi).flat_map(move |dy| (lo..hi).map(move |dx| center + IVec2::new(dx, dy)))
-}
-
-fn place_object(
-    cursor: Query<(&Cursor, &Transform)>,
-    mouse_btn: Res<ButtonInput<MouseButton>>,
-    current_lozo: Res<CurrentLozo>,
-    mut place_object_message_writer: MessageWriter<PlaceObject>,
-    mut place_character_message_writer: MessageWriter<PlaceCharacter>,
-) -> Result {
-    if !mouse_btn.just_pressed(MouseButton::Left) {
-        return Ok(());
-    }
-    let (cursor, cursor_transform) = cursor.single()?;
-
-    match cursor {
-        Cursor::Object(object_kind) => {
-            place_object_message_writer.write(PlaceObject {
-                lozo_entity: current_lozo.entity(),
-                world_position: cursor_transform.translation.truncate(),
-                object_kind: object_kind.clone(),
-            });
-        }
-        Cursor::Character { asset, orientation } => {
-            place_character_message_writer.write(PlaceCharacter {
-                lozo_entity: current_lozo.entity(),
-                character_kind: asset.clone(),
-                world_position: cursor_transform.translation.truncate(),
-                orientation: *orientation,
-            });
-        }
-        _ => {}
-    }
-
-    Ok(())
 }
 
 #[derive(Clone, Copy)]

@@ -1,9 +1,11 @@
-use bevy::prelude::*;
+use std::collections::HashSet;
+
+use bevy::{ecs::system::SystemParam, prelude::*};
 use bevy_elf::{AppExt, AssetRef};
 use bevy_entity_lookup::EntityId;
 use engine::{
     animation::{Animated, SpriteAnimationAsset},
-    asset::{AssetSetPlugin, AssetsExt},
+    asset::{AssetSetPlugin, AssetsExt, spritesheet::topmost_sprite_at},
     overworld::{
         CHARACTER_LAYER,
         character::{
@@ -137,4 +139,45 @@ fn place_character(
     }
 
     Ok(())
+}
+
+/// Removes characters by their sprite's area.
+#[derive(SystemParam)]
+pub struct CharacterRemover<'w, 's> {
+    characters: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Sprite,
+            &'static GlobalTransform,
+            &'static InLozo,
+        ),
+        With<Character>,
+    >,
+    layouts: Res<'w, Assets<TextureAtlasLayout>>,
+    commands: Commands<'w, 's>,
+}
+
+impl CharacterRemover<'_, '_> {
+    /// Despawns the topmost character of `lozo` whose sprite contains `world_position`,
+    /// skipping characters in `removed` and adding the despawned one to it.
+    /// Returns the world area its sprite covered.
+    pub fn remove_at(
+        &mut self,
+        lozo: Entity,
+        world_position: Vec2,
+        removed: &mut HashSet<Entity>,
+    ) -> Option<Rect> {
+        let sprites = self
+            .characters
+            .iter()
+            .filter(|(entity, _, _, in_lozo)| in_lozo.entity() == lozo && !removed.contains(entity))
+            .map(|(entity, sprite, transform, _)| (entity, sprite, transform));
+        let (entity, area) = topmost_sprite_at(sprites, world_position, &self.layouts)?;
+
+        self.commands.entity(entity).despawn();
+        removed.insert(entity);
+        Some(area)
+    }
 }
