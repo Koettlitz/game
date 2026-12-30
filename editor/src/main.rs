@@ -10,8 +10,11 @@ use ui::UiPlugin;
 
 use lozo::LozoPlugin;
 
+use crate::edit::EditPlugin;
+
 mod animation;
 mod character;
+mod edit;
 mod io;
 mod lozo;
 mod object;
@@ -32,6 +35,7 @@ fn main() {
             DefaultPlugins.set(ImagePlugin::default_nearest()),
             ProgressPlugin,
             UiPlugin,
+            EditPlugin,
             TilePlugin,
             CharacterPlugin,
             GameObjectPlugin,

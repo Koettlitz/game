@@ -18,7 +18,7 @@ use engine::{
             Player, asset::CharacterAsset,
         },
         lozo::{LozoAssetSource, LozoCommands},
-        tile::GridSize,
+        tile::snap_to_tile,
     },
 };
 use input::InputPlugin;
@@ -70,19 +70,19 @@ fn spawn_character(
     loading_character: Res<LoadingCharacter>,
     character_assets: Res<Assets<CharacterAsset>>,
     mut image_assets: ResMut<Assets<Image>>,
-    lozo_query: Query<(Entity, &GridSize, &RenderLayers)>,
+    lozo_query: Query<(Entity, &RenderLayers)>,
     window: Single<&Window>,
 ) -> Result {
     if !asset_server.is_loaded_with_dependencies(loading_character.id()) {
         return Ok(());
     }
 
-    let Ok((lozo_entity, grid_size, render_layers)) = lozo_query.single() else {
+    let Ok((lozo_entity, render_layers)) = lozo_query.single() else {
         return Ok(());
     };
 
     let asset = character_assets.require_handle(&**loading_character)?;
-    let position = grid_size.snap_to_tile((0.0, 0.0));
+    let position = snap_to_tile((0.0, 0.0));
 
     let character_entity = commands
         .spawn_into_lozo(

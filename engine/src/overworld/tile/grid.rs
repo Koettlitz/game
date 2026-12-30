@@ -96,6 +96,10 @@ impl<T: WorldPosition + ?Sized> WorldPosition for &T {
     }
 }
 
+pub fn snap_to_tile(world_pos: impl Into<Vec2>) -> Vec2 {
+    (world_pos.into() / TILE_SIZE_VEC2).floor() * TILE_SIZE_VEC2 + TILE_SIZE_VEC2 / 2.0
+}
+
 #[derive(Component, Copy, Clone, Debug)]
 pub struct GridSize(UVec2);
 impl GridSize {
@@ -172,11 +176,6 @@ impl GridSize {
             x: world_pos.x - half_size.x,
             y: half_size.y - world_pos.y,
         }
-    }
-
-    pub fn snap_to_tile(&self, world_pos: impl Into<Vec2>) -> Vec2 {
-        let world_pos = world_pos.into();
-        (world_pos / TILE_SIZE_VEC2).floor() * TILE_SIZE_VEC2 + TILE_SIZE_VEC2 / 2.0
     }
 
     fn half_world_size(&self) -> Vec2 {
@@ -367,7 +366,7 @@ impl<T: Default> Grid<T> {
         &mut self,
         size: &mut GridSize,
         world_positions: impl IntoIterator<Item = Vec2>,
-    ) -> bool {
+    ) -> Option<UVec2> {
         let mut min = Vec2::splat(0.0);
         let mut max = size.as_vec2();
 
@@ -388,7 +387,7 @@ impl<T: Default> Grid<T> {
             x: min.x.abs().max(excess.x) as i32,
             y: min.y.abs().max(excess.y) as i32,
         };
-        resize_grid(self, size, extensions).is_some()
+        resize_grid(self, size, extensions).map(|_| extensions.as_uvec2())
     }
 }
 

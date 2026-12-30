@@ -8,13 +8,13 @@ use bevy_elf::AssetRef;
 use engine::{
     overworld::{
         character::Orientation,
-        tile::{Grid, GridSize, TILE_SIZE, resize_grid},
+        tile::{Grid, GridSize, TILE_SIZE, resize_grid, snap_to_tile},
     },
     progress::ProgressState,
 };
 
 use crate::{
-    character::{CharacterRemover, asset::CharacterKindAsset},
+    character::{CharacterDespawner, asset::CharacterKindAsset},
     object::{GameObjectRemover, asset::GameObjectKindAsset},
     tile::{Tile, asset::TileKindAsset},
     ui::{CurrentLozo, InputSystems, ScreenToWorld},
@@ -80,14 +80,6 @@ pub struct PlaceObject {
 #[derive(Event)]
 pub struct GridShrunk {
     pub lozo_entity: Entity,
-}
-
-#[derive(Message)]
-pub struct PlaceCharacter {
-    pub lozo_entity: Entity,
-    pub world_position: Vec2,
-    pub character_kind: AssetRef<CharacterKindAsset>,
-    pub orientation: Orientation,
 }
 
 #[derive(Component, Default, Debug)]
@@ -264,18 +256,13 @@ fn init_cursor(mut commands: Commands) {
 
 fn update_cursor_position(
     mut cursor: Query<&mut Transform, With<Cursor>>,
-    current_lozo: Res<CurrentLozo>,
-    grid_size: Query<&GridSize>,
     window: Query<&Window, With<PrimaryWindow>>,
     screen_to_world: ScreenToWorld,
 ) -> Result {
     if let Some(cursor_position) = window.single()?.cursor_position() {
         let world_position = screen_to_world.screen_to_world(cursor_position)?;
 
-        cursor.single_mut()?.translation = grid_size
-            .get(current_lozo.entity())?
-            .snap_to_tile(world_position)
-            .extend(CURSOR_Z);
+        cursor.single_mut()?.translation = snap_to_tile(world_position).extend(CURSOR_Z);
     }
 
     Ok(())
@@ -454,7 +441,7 @@ fn remove(
     current_lozo: Res<CurrentLozo>,
     mut stroke: Local<Stroke>,
     mut objects: GameObjectRemover,
-    mut characters: CharacterRemover,
+    mut characters: CharacterDespawner,
     mut remove_tile: MessageWriter<RemoveTile>,
 ) -> Result {
     if !mouse_btn.pressed(MouseButton::Right) {

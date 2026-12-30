@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{
+    ecs::system::{SystemParam, SystemState},
+    prelude::*,
+};
 use bevy_elf::{AppExt, AssetRef};
 use bevy_entity_lookup::EntityId;
 use engine::{
@@ -15,12 +18,14 @@ use engine::{
         lozo::{InLozo, LozoCommands},
         tile::GridSize,
     },
-    progress::ProgressState,
 };
 
 use asset::CharacterKindAsset;
 
-use crate::ui::{GridShrunk, PlaceCharacter, SpawnCursorSprite};
+use crate::{
+    edit::Edit,
+    ui::{GridShrunk, SpawnCursorSprite},
+};
 
 pub mod asset;
 pub mod io;
@@ -36,10 +41,6 @@ impl Plugin for CharacterPlugin {
                 io::save::CharacterSavePlugin,
                 io::load::CharacterLoadPlugin,
             ))
-            .add_systems(
-                Update,
-                place_character.run_if(in_state(ProgressState::Finished)),
-            )
             .add_observer(spawn_cursor_sprite)
             .add_observer(remove_characters_outside_grid);
     }
@@ -94,32 +95,59 @@ fn remove_characters_outside_grid(
     Ok(())
 }
 
-fn place_character(
-    mut event_reader: MessageReader<PlaceCharacter>,
-    grid_size: Query<&GridSize>,
-    assets: Res<Assets<CharacterKindAsset>>,
-    mut commands: LozoCommands,
-) -> Result {
-    for PlaceCharacter {
-        lozo_entity,
-        world_position,
-        character_kind,
-        orientation,
-    } in event_reader.read()
-    {
-        let asset = assets.require_handle(character_kind.handle())?;
-        let (index, animation) = match &asset.animations[&CharacterState::Standing(*orientation)] {
+pub struct SpawnCharacter {
+    pub lozo_entity: Entity,
+    pub world_position: Vec2,
+    pub character_kind: AssetRef<CharacterKindAsset>,
+    pub orientation: Orientation,
+}
+
+impl Edit for SpawnCharacter {
+    fn apply(self: Box<Self>, world: &mut World) -> Result<Option<Box<dyn Edit>>> {
+        let mut system_state = SystemState::<CharacterSpawner>::new(world);
+        let mut character_spawner = system_state.get_mut(world)?;
+
+        character_spawner.spawn_character(
+            self.lozo_entity,
+            self.world_position,
+            self.character_kind,
+            self.orientation,
+        )?;
+
+        Ok(Some(Box::new(DespawnCharacter {
+            lozo: self.lozo_entity,
+            world_position: self.world_position,
+            removed: HashSet::new(),
+        })))
+    }
+}
+
+#[derive(SystemParam)]
+pub struct CharacterSpawner<'w, 's> {
+    assets: Res<'w, Assets<CharacterKindAsset>>,
+    commands: LozoCommands<'w, 's>,
+}
+
+impl<'w, 's> CharacterSpawner<'w, 's> {
+    pub fn spawn_character(
+        &mut self,
+        lozo_entity: Entity,
+        world_position: Vec2,
+        character_kind: AssetRef<CharacterKindAsset>,
+        orientation: Orientation,
+    ) -> Result {
+        let asset = self.assets.require_handle(character_kind.handle())?;
+        let (index, animation) = match &asset.animations[&CharacterState::Standing(orientation)] {
             CharacterVisual::Static(idx) => (*idx, None),
             CharacterVisual::Animated(animation) => (0, Some(animation)),
         };
-        let world_position = grid_size.get(*lozo_entity)?.snap_to_tile(*world_position);
 
-        let mut sprite_commands = commands.spawn_into_lozo(
-            *lozo_entity,
+        let mut sprite_commands = self.commands.spawn_into_lozo(
+            lozo_entity,
             (
                 Character {
                     asset_ref: character_kind.clone(),
-                    orientation: *orientation,
+                    orientation,
                 },
                 Sprite::from_atlas_image(
                     asset.spritesheet.image().handle().clone(),
@@ -136,14 +164,44 @@ fn place_character(
         if let Some(animation) = animation {
             sprite_commands.insert(Animated::by(animation.handle().clone()));
         }
-    }
 
-    Ok(())
+        Ok(())
+    }
+}
+
+pub struct DespawnCharacter {
+    pub lozo: Entity,
+    pub world_position: Vec2,
+    pub removed: HashSet<Entity>,
+}
+
+impl Edit for DespawnCharacter {
+    fn apply(mut self: Box<Self>, world: &mut World) -> Result<Option<Box<dyn Edit>>> {
+        let mut system_state = SystemState::<CharacterDespawner>::new(world);
+        let mut character_despawner = system_state.get_mut(world)?;
+
+        let Some(entity) =
+            character_despawner.despawn_character_at(self.lozo, self.world_position, &self.removed)
+        else {
+            return Ok(None);
+        };
+        self.removed.insert(entity);
+        let character = world
+            .get::<Character>(entity)
+            .ok_or_else(|| "Character returned by the character_despawner not found")?;
+
+        Ok(Some(Box::new(SpawnCharacter {
+            lozo_entity: self.lozo,
+            world_position: self.world_position,
+            character_kind: character.asset_ref.clone(),
+            orientation: character.orientation,
+        })))
+    }
 }
 
 /// Removes characters by their sprite's area.
 #[derive(SystemParam)]
-pub struct CharacterRemover<'w, 's> {
+pub struct CharacterDespawner<'w, 's> {
     characters: Query<
         'w,
         's,
@@ -159,25 +217,23 @@ pub struct CharacterRemover<'w, 's> {
     commands: Commands<'w, 's>,
 }
 
-impl CharacterRemover<'_, '_> {
+impl CharacterDespawner<'_, '_> {
     /// Despawns the topmost character of `lozo` whose sprite contains `world_position`,
-    /// skipping characters in `removed` and adding the despawned one to it.
-    /// Returns the world area its sprite covered.
-    pub fn remove_at(
+    /// skipping characters in `removed`.
+    pub fn despawn_character_at(
         &mut self,
         lozo: Entity,
         world_position: Vec2,
-        removed: &mut HashSet<Entity>,
-    ) -> Option<Rect> {
+        removed: &HashSet<Entity>,
+    ) -> Option<Entity> {
         let sprites = self
             .characters
             .iter()
             .filter(|(entity, _, _, in_lozo)| in_lozo.entity() == lozo && !removed.contains(entity))
             .map(|(entity, sprite, transform, _)| (entity, sprite, transform));
-        let (entity, area) = topmost_sprite_at(sprites, world_position, &self.layouts)?;
+        let (entity, _) = topmost_sprite_at(sprites, world_position, &self.layouts)?;
 
         self.commands.entity(entity).despawn();
-        removed.insert(entity);
-        Some(area)
+        Some(entity)
     }
 }

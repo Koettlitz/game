@@ -62,43 +62,61 @@ fn spawn_cursor_sprite(
     Ok(())
 }
 
-/// Despawns every object of the shrunk lozo that occupies a tile outside the grid.
-fn remove_objects_outside_grid(
-    event: On<GridShrunk>,
-    grid_size: Query<&GridSize>,
-    objects: Query<(Entity, &GameObject, &Transform, &InLozo)>,
-    object_kinds: Res<Assets<GameObjectKindAsset>>,
-    mut commands: Commands,
-) -> Result {
-    let grid_size = grid_size.get(event.lozo_entity)?;
+#[derive(SystemParam)]
+pub struct GameObjectSpawner<'w, 's> {
+    object_kinds: Res<'w, Assets<GameObjectKindAsset>>,
+    animations: Res<'w, Assets<SpriteAnimationAsset>>,
+    commands: LozoCommands<'w, 's>,
+}
 
-    for (entity, game_object, transform, in_lozo) in &objects {
-        if in_lozo.entity() != event.lozo_entity {
-            continue;
-        }
-        let kind = object_kinds.require_handle(game_object.kind_ref().handle())?;
-        let pos = grid_size.world_to_grid_unchecked(transform).floor();
+impl<'w, 's> GameObjectSpawner<'w, 's> {
+    pub fn spawn_object(
+        &mut self,
+        lozo_entity: Entity,
+        world_position: Vec2,
+        object_kind: AssetRef<GameObjectKindAsset>,
+    ) -> Result<IRect> {
+        let kind = self.object_kinds.require_handle(object_kind.handle())?;
+        let mut game_object = self.commands.spawn_into_lozo(
+            lozo_entity,
+            (
+                GameObject {
+                    kind_ref: object_kind.clone(),
+                },
+                Transform::from_translation(
+                    kind.offset()
+                        .map_or_else(|| world_position, |offset| world_position + offset)
+                        .extend(CHARACTER_LAYER),
+                ),
+            ),
+        )?;
 
-        let mut occupied = vec![pos];
-        if let Some(collision_box) = kind.collision_box() {
-            occupied.push(pos + collision_box.min.as_vec2());
-            occupied.push(pos + collision_box.max.as_vec2());
+        for (id_suffix, (sprite, transform)) in kind.create_main_sprites() {
+            let id = if let Some(id_suffix) = id_suffix {
+                format!("{}_{id_suffix}", object_kind.id())
+            } else {
+                object_kind.id().to_string()
+            };
+            game_object.with_child((GameObjectSprite::Main { id }, sprite, transform));
         }
-        for door in kind.doors() {
-            occupied.push(grid_size.world_to_grid_unchecked(
-                transform.translation.truncate() + door.offset().as_vec2(),
+
+        for (i, (door, (sprite, transform))) in kind
+            .create_door_sprites(&self.animations)?
+            .into_iter()
+            .enumerate()
+        {
+            game_object.with_child((
+                GameObjectSprite::Door {
+                    id: format!("{}_door{i}", object_kind.id()),
+                    door: door.clone(),
+                },
+                sprite,
+                transform,
             ));
         }
 
-        if occupied
-            .into_iter()
-            .any(|pos| !grid_size.contains_arbitrary(pos))
-        {
-            commands.entity(entity).despawn();
-        }
+        Ok(kind.collision_box().unwrap_or_default())
     }
-
-    Ok(())
 }
 
 fn place_object(
@@ -152,6 +170,45 @@ fn place_object(
             ));
         }
     }
+    Ok(())
+}
+
+/// Despawns every object of the shrunk lozo that occupies a tile outside the grid.
+fn remove_objects_outside_grid(
+    event: On<GridShrunk>,
+    grid_size: Query<&GridSize>,
+    objects: Query<(Entity, &GameObject, &Transform, &InLozo)>,
+    object_kinds: Res<Assets<GameObjectKindAsset>>,
+    mut commands: Commands,
+) -> Result {
+    let grid_size = grid_size.get(event.lozo_entity)?;
+
+    for (entity, game_object, transform, in_lozo) in &objects {
+        if in_lozo.entity() != event.lozo_entity {
+            continue;
+        }
+        let kind = object_kinds.require_handle(game_object.kind_ref().handle())?;
+        let pos = grid_size.world_to_grid_unchecked(transform).floor();
+
+        let mut occupied = vec![pos];
+        if let Some(collision_box) = kind.collision_box() {
+            occupied.push(pos + collision_box.min.as_vec2());
+            occupied.push(pos + collision_box.max.as_vec2());
+        }
+        for door in kind.doors() {
+            occupied.push(grid_size.world_to_grid_unchecked(
+                transform.translation.truncate() + door.offset().as_vec2(),
+            ));
+        }
+
+        if occupied
+            .into_iter()
+            .any(|pos| !grid_size.contains_arbitrary(pos))
+        {
+            commands.entity(entity).despawn();
+        }
+    }
+
     Ok(())
 }
 

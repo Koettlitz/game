@@ -1,6 +1,7 @@
 use std::{collections::HashMap, fmt::Display};
 
 use crate::{
+    edit::Edit,
     tile::{asset::TileAssetPlugin, edge::TileVisualsPlugin},
     ui::{PlaceTile, RemoveTile, SpawnCursorSprite},
 };
@@ -10,7 +11,7 @@ use bevy_elf::AssetRef;
 use engine::{
     animation::Animated,
     asset::AssetsExt,
-    overworld::tile::{Grid, GridSize},
+    overworld::tile::{Grid, GridSize, resize_grid},
     progress::ProgressState,
 };
 use thiserror::Error;
@@ -21,6 +22,8 @@ pub mod io;
 
 pub const DEFAULT_TILE_KIND: &str = "grass";
 pub const DEFAULT_TILE_GRID_SIZE: UVec2 = UVec2::new(32, 20);
+
+pub type TileGrid = Grid<Option<Entity>>;
 
 pub struct TilePlugin;
 
@@ -39,6 +42,26 @@ impl Plugin for TilePlugin {
                 (hot_reload_tile_kinds, hot_reload_edge_configs)
                     .run_if(in_state(ProgressState::Finished)),
             );
+    }
+}
+
+pub struct ResizeGrid {
+    pub lozo_entity: Entity,
+    pub delta: IVec2,
+}
+
+impl Edit for ResizeGrid {
+    fn apply(self: Box<Self>, mut world: &mut World) -> Result<Option<Box<dyn Edit>>> {
+        let (mut grid, mut size) = world
+            .query::<(&mut TileGrid, &mut GridSize)>()
+            .get_mut(&mut world, self.lozo_entity)?;
+
+        resize_grid(&mut grid, &mut size, self.delta);
+
+        Ok(Some(Box::new(ResizeGrid {
+            lozo_entity: self.lozo_entity,
+            delta: self.delta,
+        })))
     }
 }
 
@@ -84,7 +107,7 @@ fn group_place_tile_events(
 
 fn place_tiles(
     mut event_reader: MessageReader<PlaceTiles>,
-    mut tile_grid: Query<(&mut Grid<Option<Entity>>, &mut GridSize)>,
+    mut tile_grid: Query<(&mut TileGrid, &mut GridSize)>,
     mut tiles: Query<&mut Tile>,
     tile_kinds: Res<Assets<TileKindAsset>>,
     edge_configs: Res<Assets<TileEdgeConfig>>,
@@ -145,7 +168,7 @@ fn place_tiles(
 
 fn remove_tile(
     mut message_reader: MessageReader<RemoveTile>,
-    mut tile_grid: Query<(&mut Grid<Option<Entity>>, &GridSize)>,
+    mut tile_grid: Query<(&mut TileGrid, &GridSize)>,
     tiles: Query<&Tile>,
     mut commands: Commands,
 ) -> Result {
@@ -225,7 +248,7 @@ fn hot_reload_tile_kinds(
     edge_configs: Res<Assets<TileEdgeConfig>>,
     images: Res<Assets<Image>>,
     mut layouts: ResMut<Assets<TextureAtlasLayout>>,
-    mut ground_tile_grid: Query<(Entity, &mut Grid<Option<Entity>>, &GridSize)>,
+    mut ground_tile_grid: Query<(Entity, &mut TileGrid, &GridSize)>,
     mut tiles: Query<&mut Tile>,
     mut commands: Commands,
 ) -> Result {
@@ -269,7 +292,7 @@ fn hot_reload_tile_kinds(
 
 fn hot_reload_edge_configs(
     mut message_reader: MessageReader<AssetEvent<TileEdgeConfig>>,
-    mut ground_tile_grid: Query<(Entity, &mut Grid<Option<Entity>>, &GridSize)>,
+    mut ground_tile_grid: Query<(Entity, &mut TileGrid, &GridSize)>,
     mut tiles: Query<&mut Tile>,
     tile_kinds: Res<Assets<TileKindAsset>>,
     edge_configs: Res<Assets<TileEdgeConfig>>,

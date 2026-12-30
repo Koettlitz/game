@@ -14,7 +14,7 @@ use crate::{
 
 pub use grid::{
     Grid, GridCommands, GridCursor, GridIndex, GridLookup, GridPosition, GridSize, IterAll,
-    IterAround, Neighbor, WorldPosition, create_grid_bundle, resize_grid,
+    IterAround, Neighbor, WorldPosition, create_grid_bundle, resize_grid, snap_to_tile,
 };
 
 pub use asset::*;
